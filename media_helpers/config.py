@@ -1,18 +1,14 @@
-import os
 from pathlib import Path
 
+from shared_utility.config import STORAGE_ROOT
 
-STORAGE_ROOT = Path(
-    os.getenv("STORAGE_ROOT")
-    or os.getenv("AIRFLOW_VAR_STORAGE_ROOT")
-    or "/opt/airflow/data/desktop/external"
-)
+
 TV_ROOT = STORAGE_ROOT / "tv"
 BANDCAMP_STAGING_DIR = STORAGE_ROOT / "staging" / "music" / "bandcamp"
 MUSIC_DIR = STORAGE_ROOT / "music"
 BANDCAMP_COOKIE_PATH = Path("/opt/airflow/config/bc-cookie.txt")
-CHAPTER_STAGING_DIR = Path("/opt/airflow/data/staging")
-CHAPTER_CACHE_DB = Path("/opt/airflow/data/media_cache.db")
+CHAPTER_STAGING_DIR = STORAGE_ROOT / "staging"
+CHAPTER_CACHE_DB = STORAGE_ROOT / "media_cache.db"
 WRITE_STABILITY_SECONDS = 60
 MEDIA_TYPE = "tv"
 

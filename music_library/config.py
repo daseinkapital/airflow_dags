@@ -1,7 +1,10 @@
-MUSIC_STAGE_DIR = r'/staging/music/spytify/'
-MUSIC_PROD_DIR = '/music/spytify/'
+from shared_utility.config import STORAGE_ROOT
+
+
+MUSIC_STAGE_DIR = str(STORAGE_ROOT / 'staging' / 'music' / 'spytify')
+MUSIC_PROD_DIR = str(STORAGE_ROOT / 'music' / 'spytify')
 DRY_RUN = False
-ARTIST_LIMIT = 10
+ARTIST_LIMIT = 0
 MAX_COVER_SIZE = 300
 MUSICBRAINZ_APP_NAME = 'selfhosting-music-validator'
 MUSICBRAINZ_APP_VERSION = '0.3'

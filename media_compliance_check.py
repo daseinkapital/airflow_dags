@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
         "tv_root": Param(
             str(TV_ROOT),
             type="string",
-            description="TV folder containing every show in the format Show Name (Year). Set TV_ROOT or AIRFLOW_VAR_TV_ROOT. The mounted storage root can be changed via STORAGE_ROOT.",
+            description="TV folder containing every show in the format Show Name (Year). The mounted storage root is configured via STORAGE_ROOT.",
         )
     },
     tags=["tv", "media", "compliance"],
