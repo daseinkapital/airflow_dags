@@ -1,4 +1,4 @@
-MUSIC_STAGE_DIR = r'Y:/staging/music/spytify/'
+MUSIC_STAGE_DIR = r'/staging/music/spytify/'
 MUSIC_PROD_DIR = '/music/spytify/'
 DRY_RUN = False
 ARTIST_LIMIT = 10
