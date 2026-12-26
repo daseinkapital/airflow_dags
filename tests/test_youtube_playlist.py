@@ -8,15 +8,15 @@ from unittest.mock import MagicMock, patch
 
 from media_helpers.config import YOUTUBE_ARCHIVE_FILENAME, YOUTUBE_DEFAULT_FORMAT
 from media_helpers.youtube_playlist import (
+    append_playlist_watermark_ids,
     discover_disk_video_ids,
     download_playlist_videos,
     extract_video_id_from_filename,
     find_new_playlist_videos,
     plan_playlist_downloads,
-    read_playlist_watermark,
+    read_playlist_watermark_ids,
     scan_playlist_updates,
     sync_archive_from_folder,
-    write_playlist_watermark,
 )
 
 
@@ -190,7 +190,7 @@ class YoutubePlaylistTests(TestCase):
         mock_scan,
     ):
         mock_scan.side_effect = [
-            ([], "known000001"),
+            ([], ["known000001"]),
             (
                 [
                     {
@@ -199,7 +199,7 @@ class YoutubePlaylistTests(TestCase):
                         "url": "https://www.youtube.com/watch?v=new00000001",
                     }
                 ],
-                "new00000001",
+                ["new00000001"],
             ),
         ]
 
@@ -219,11 +219,11 @@ class YoutubePlaylistTests(TestCase):
             str(self.root / "custom_videos" / YOUTUBE_ARCHIVE_FILENAME),
         )
         self.assertEqual(
-            read_playlist_watermark(
+            read_playlist_watermark_ids(
                 self.output_dir,
                 "https://www.youtube.com/playlist?list=PL1",
             ),
-            "known000001",
+            {"known000001"},
         )
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
@@ -232,7 +232,11 @@ class YoutubePlaylistTests(TestCase):
         popen,
     ):
         playlist_b = "https://www.youtube.com/playlist?list=PLsharedB"
-        write_playlist_watermark(self.output_dir, playlist_b, "b_old000001")
+        append_playlist_watermark_ids(
+            self.output_dir,
+            playlist_b,
+            ["b_older0001", "b_old000001"],
+        )
         self.archive_path.write_text(
             "youtube a_vid000001\nyoutube b_old000001\n",
             encoding="utf-8",
@@ -268,13 +272,57 @@ class YoutubePlaylistTests(TestCase):
             [v["id"] for v in plans[0]["new_videos"]],
             ["b_new000001"],
         )
-        self.assertEqual(plans[0]["latest_video_id"], "a_vid000001")
+        self.assertEqual(
+            plans[0]["observed_video_ids"],
+            ["b_new000001", "a_vid000001"],
+        )
         self.assertEqual(len(consumed), 3)
         # Watermark must not advance until download_playlist_videos succeeds.
         self.assertEqual(
-            read_playlist_watermark(self.output_dir, playlist_b),
-            "b_old000001",
+            read_playlist_watermark_ids(self.output_dir, playlist_b),
+            {"b_older0001", "b_old000001"},
         )
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_deleted_latest_watermark_still_stops_at_earlier_seen_video(
+        self,
+        popen,
+    ):
+        playlist = "https://www.youtube.com/playlist?list=PLdel"
+        append_playlist_watermark_ids(
+            self.output_dir,
+            playlist,
+            ["older_seen1", "deleted_tip"],
+        )
+
+        consumed = []
+
+        def stream():
+            entries = [
+                {"id": "brand_new01", "title": "Brand New"},
+                {"id": "older_seen1", "title": "Earlier Seen Video"},
+                {"id": "ancient0001", "title": "Should Never Be Read"},
+            ]
+            for line in _jsonl_lines(entries):
+                consumed.append(line)
+                yield line
+
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.side_effect = lambda: stream()
+        process.stderr = MagicMock()
+        process.wait.return_value = -15
+        popen.return_value = process
+
+        new_videos, observed = scan_playlist_updates(
+            playlist,
+            {"older_seen1", "deleted_tip"},
+            watermark_ids=read_playlist_watermark_ids(self.output_dir, playlist),
+        )
+
+        self.assertEqual([v["id"] for v in new_videos], ["brand_new01"])
+        self.assertEqual(observed, ["brand_new01"])
+        self.assertEqual(len(consumed), 2)
 
     @patch("media_helpers.youtube_playlist.scan_playlist_updates")
     def test_plan_playlist_downloads_dry_run_returns_empty_plans(self, mock_scan):
@@ -286,7 +334,7 @@ class YoutubePlaylistTests(TestCase):
                     "url": "https://www.youtube.com/watch?v=new00000001",
                 }
             ],
-            "new00000001",
+            ["new00000001"],
         )
 
         plans = plan_playlist_downloads(
