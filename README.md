@@ -1,0 +1,92 @@
+# Airflow DAGs
+
+Documentation for the self-hosted Airflow DAGs in this repository. Additional DAGs will be added here as they are documented.
+
+## Shared Configuration
+
+All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), resolved in order from:
+
+1. `STORAGE_ROOT` environment variable
+2. `AIRFLOW_VAR_STORAGE_ROOT` environment variable
+3. Default: `/opt/airflow/data/desktop/external`
+
+---
+
+## Music Library DAGs
+
+### Spytify Music Library Promotion (`validate_music_library`)
+
+- **DAG file:** `music_library_promotion.py`
+- **Package:** `music_library/` (`config.py`, `pipeline.py`, `metadata.py`, `tracks.py`, `cover_art.py`, `promotion.py`)
+- **Schedule:** Manual (`schedule=None`)
+- **Tags:** `music`, `spytify`
+- **Default paths:**
+  - Staging: `<STORAGE_ROOT>/staging/music/spytify`
+  - Production: `<STORAGE_ROOT>/music/spytify`
+- **Parameters:**
+  - `music_stage_dir` (`string`): Staging root containing `<artist>/<album>/<track>.<ext>` directories.
+  - `music_prod_dir` (`string`): Production destination root.
+  - `dry_run` (`boolean`, default `False`): Preview tag, cover, rename, and promotion actions without modifying files.
+  - `artist_limit` (`integer`, default `0`): Maximum number of artist directories to process (`0` = no limit).
+
+#### Task Flow
+
+`validate` -> `promote`
+
+1. **`validate` (`music_library.validate_stage`)**
+   Scans `<stage>/<artist>/<album>/` for audio files (`.mp3`, `.flac`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.aac`, `.wav`, `.wma`) and runs three steps per album:
+   - **Album resolution (`metadata.py`, `pipeline.py`):**
+     - Uses the folder name as-is whenever it is not a placeholder. Only placeholder names (`""`, `Untitled`, `Untitled Album`, `Unknown`, `Unknown Album`, `Various Artists`, `Compilation`, `Misc`, `Miscellaneous`, ignoring trailing `(YYYY)`) trigger resolution — real albums containing words like `live`, `hits`, `singles`, or `soundtrack` are left alone.
+     - For placeholder folders, checks existing track `album` tags first:
+       - If tracks have conflicting usable `album` tags, resolution is skipped and a validation error is recorded.
+       - If tracks unanimously agree on a usable `album` tag (covering at least half the files), that tag is used without querying MusicBrainz.
+       - Otherwise, queries MusicBrainz (throttled to 1 req/s) and accepts a candidate release only when the artist matches and **all** tracks in the folder match the release (checking both release-specific track titles and recording titles), preferring studio digital releases over compilations/live releases.
+     - Renames/merges the staged album directory to the sanitized album name (rejecting empty or dot-only names and pre-checking for destination filename collisions to avoid partial moves).
+   - **Track tag & filename sync (`tracks.py`):**
+     - Preserves existing unambiguous `title`, `artist` (including featured artists), `album`, and `comment` tags.
+     - Fills missing `artist` and `title` tags, normalizes `albumartist` when missing or comma-mismatched, and replaces missing/placeholder/unusable `album` tags.
+     - Populates missing `tracknumber` (and `discnumber` for multi-disc releases) from MusicBrainz and tags tracks as recorded by Spytify (`encodedby=spytify`, plus `comment=recorded with spytify` if no comment exists).
+     - Renames files to `NN - <title>.<ext>` (or `D-NN - <title>.<ext>` for multi-disc releases). Missing track numbers or filename collisions are recorded as errors.
+   - **Cover art sync (`cover_art.py`):**
+     - Ensures a `cover.jpg` sized to at most `300x300` exists in the album folder: reuses/resizes an existing `cover.{jpg,jpeg,png,webp}`, otherwise extracts embedded art from the audio files, otherwise downloads from iTunes or Cover Art Archive (reusing cached MusicBrainz release/release-group IDs).
+     - Embeds `cover.jpg` into ID3, FLAC, and MP4 tracks, skipping files that already contain identical front cover art.
+
+2. **`promote` (`music_library.promote_from_summary`)**
+   - Promotes only albums with zero validation errors; failed albums remain in staging.
+   - Rejects paths escaping the configured roots and refuses symlinks.
+   - Merges each clean album tree into `<prod>/<artist>/<album>/` using atomic copy-and-replace per file (overwriting conflicting files while preserving production-only files), then removes moved source files and empty staging directories.
+   - Raises `RuntimeError` after promoting clean albums if any validation or promotion errors occurred so the DAG run alerts on failures.
+
+---
+
+### Bandcamp Processing (`process_bandcamp_files`)
+
+- **DAG file:** `process_bandcamp_files.py`
+- **Helpers:** `media_helpers/bandcamp.py`, `media_helpers/config.py`
+- **Schedule:** Hourly (`@hourly`)
+- **Paths:**
+  - Cookie file: `/opt/airflow/config/bc-cookie.txt`
+  - Staging: `<STORAGE_ROOT>/staging/music/bandcamp`
+  - Destination: `<STORAGE_ROOT>/music`
+
+#### Task Flow
+
+`sync_bandcamp_downloads` -> `list_album_dirs` -> `move_album.expand(...)`
+
+1. **`sync_bandcamp_downloads` (`media_helpers.bandcamp.run_bandcamp_sync`)**
+   - Ensures staging and destination directories exist and verifies the Bandcamp cookie file is present.
+   - Executes `bandcampsync -c <cookie> -d <staging> -f mp3-320 -t <staging>`, streaming stdout/stderr to the task log and raising `RuntimeError` on a non-zero exit code.
+2. **`list_album_dirs` (`media_helpers.bandcamp.discover_album_dirs`)**
+   - Lists sorted top-level directories under `<STORAGE_ROOT>/staging/music/bandcamp`, excluding hidden directories (starting with `.`) and internal directories (`music`, `downloads`).
+3. **`move_album` (`media_helpers.bandcamp.merge_album_into_music`)**
+   - Dynamically mapped across each discovered album directory.
+   - Recursively moves all files from `<staging>/<album>/` into `<STORAGE_ROOT>/music/<album>/`, replacing any existing file at the same relative path while preserving unrelated files in the destination.
+   - Cleans up emptied subdirectories and the staged album directory after moving.
+
+---
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
