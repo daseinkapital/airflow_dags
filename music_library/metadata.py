@@ -153,17 +153,10 @@ def release_tracks(release: dict) -> list[tuple[int, int, str]]:
         raw_position = str(medium.get('position', ''))
         disc = int(raw_position) if raw_position.isdigit() else index
         for track in medium.get('track-list', []):
+            title = track.get('title') or (track.get('recording') or {}).get('title')
             number = str(track.get('number', ''))
-            if not number.isdigit():
-                continue
-            track_title = track.get('title')
-            recording_title = (track.get('recording') or {}).get('title')
-            seen_keys: set[str] = set()
-            for title in (track_title, recording_title):
-                key = title_key(title)
-                if title and key and key not in seen_keys:
-                    seen_keys.add(key)
-                    tracks.append((disc, int(number), title))
+            if title and number.isdigit():
+                tracks.append((disc, int(number), title))
     return tracks
 
 

@@ -40,7 +40,7 @@ All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), re
      - For placeholder folders, checks existing track `album` tags first:
        - If tracks have conflicting usable `album` tags, resolution is skipped and a validation error is recorded.
        - If tracks unanimously agree on a usable `album` tag (covering at least half the files), that tag is used without querying MusicBrainz.
-       - Otherwise, queries MusicBrainz (throttled to 1 req/s) and accepts a candidate release only when the artist matches and **all** tracks in the folder match the release (checking both release-specific track titles and recording titles), preferring studio digital releases over compilations/live releases.
+       - Otherwise, queries MusicBrainz (throttled to 1 req/s) and accepts a candidate release only when the artist matches and **all** tracks in the folder match the release (using release track titles with recording-title fallback), preferring studio digital releases over compilations/live releases.
      - Renames/merges the staged album directory to the sanitized album name (rejecting empty or dot-only names and pre-checking for destination filename collisions to avoid partial moves).
    - **Track tag & filename sync (`tracks.py`):**
      - Preserves existing unambiguous `title`, `artist` (including featured artists), `album`, and `comment` tags.
