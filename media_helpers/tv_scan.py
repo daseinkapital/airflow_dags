@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -282,6 +283,10 @@ def _build_error_record(file_path: Path, tv_root: Path, error: str) -> dict:
     }
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def discover_pending_tv_files(
     tv_root: str | Path,
     connection: sqlite3.Connection,
@@ -303,30 +308,34 @@ def discover_pending_tv_files(
     skipped_unchanged = 0
     skipped_unstable = 0
 
-    for file_path in sorted(root.rglob("*")):
-        if not file_path.is_file():
-            continue
-        if file_path.suffix.lower() not in video_suffixes:
-            continue
-
-        rel_posix = file_path.relative_to(root).as_posix()
-        discovered_rel_paths.add(rel_posix)
-
-        stat = file_path.stat()
-        if (now - stat.st_mtime) < stability_seconds:
-            skipped_unstable += 1
-            continue
-
-        if not force_rescan:
-            row = connection.execute(
-                "SELECT file_size, mtime FROM tv_library_scan_state WHERE tv_root = ? AND relative_path = ?",
-                (tv_root_key, rel_posix),
-            ).fetchone()
-            if row is not None and row[0] == stat.st_size and row[1] == stat.st_mtime:
-                skipped_unchanged += 1
+    for current_root, dirnames, filenames in os.walk(root, onerror=_raise_walk_error):
+        dirnames.sort()
+        current_path = Path(current_root)
+        for filename in sorted(filenames):
+            file_path = current_path / filename
+            if not file_path.is_file():
+                continue
+            if file_path.suffix.lower() not in video_suffixes:
                 continue
 
-        pending.append(file_path)
+            rel_posix = file_path.relative_to(root).as_posix()
+            discovered_rel_paths.add(rel_posix)
+
+            stat = file_path.stat()
+            if (now - stat.st_mtime) < stability_seconds:
+                skipped_unstable += 1
+                continue
+
+            if not force_rescan:
+                row = connection.execute(
+                    "SELECT file_size, mtime FROM tv_library_scan_state WHERE tv_root = ? AND relative_path = ?",
+                    (tv_root_key, rel_posix),
+                ).fetchone()
+                if row is not None and row[0] == stat.st_size and row[1] == stat.st_mtime:
+                    skipped_unchanged += 1
+                    continue
+
+            pending.append(file_path)
 
     return pending, discovered_rel_paths, skipped_unchanged, skipped_unstable
 

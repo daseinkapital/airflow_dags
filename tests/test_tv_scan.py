@@ -297,3 +297,37 @@ class TvScanTests(TestCase):
         )
         self.assertEqual(third["scanned"], 0)
         self.assertEqual(third["skipped_unchanged"], 1)
+
+    @patch("media_helpers.tv_scan.detect_audio_volume", return_value=(-1.2, -18.5))
+    @patch("media_helpers.tv_scan.probe_media", return_value=SAMPLE_PROBE)
+    def test_unreadable_directory_raises_without_pruning_cache(self, probe_mock, volume_mock):
+        self.create_video("The Office (2005)/Season 01/The Office (2005) - S01E01.mkv", mtime=1_000.0)
+        scan_tv_library(
+            tv_root=self.tv_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            current_time=2_000.0,
+        )
+
+        def fake_walk(path, onerror=None):
+            if onerror is not None:
+                onerror(PermissionError("permission denied"))
+            return iter([])
+
+        with patch("media_helpers.tv_scan.os.walk", side_effect=fake_walk):
+            with self.assertRaises(PermissionError):
+                scan_tv_library(
+                    tv_root=self.tv_root,
+                    log_path=self.log_path,
+                    cache_db=self.cache_db,
+                    stability_seconds=60,
+                    current_time=2_100.0,
+                )
+
+        conn = connect_scan_state(self.cache_db)
+        try:
+            rows = conn.execute("SELECT relative_path FROM tv_library_scan_state").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 1)
