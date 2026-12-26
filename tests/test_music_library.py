@@ -282,6 +282,25 @@ class MetadataResolutionTests(TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match['id'], 'rel-standard')
 
+    def test_release_tracks_matches_release_specific_and_recording_titles(self):
+        release = {
+            'medium-list': [
+                {
+                    'position': '1',
+                    'track-list': [
+                        {
+                            'number': '1',
+                            'title': 'Opening (Album Version)',
+                            'recording': {'title': 'Opening'},
+                        },
+                    ],
+                },
+            ],
+        }
+        info = metadata.AlbumInfo('Artist', 'Album', metadata.release_tracks(release))
+        self.assertEqual(info.track_position('Opening (Album Version)'), (1, 1))
+        self.assertEqual(info.track_position('Opening'), (1, 1))
+
 
 class TrackSyncTests(TestCase):
     def setUp(self):
