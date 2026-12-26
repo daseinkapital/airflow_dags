@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 
-def run_ffprobe(file_path: Path, flag: str) -> dict:
+def run_ffprobe(file_path: Path, *flags: str) -> dict:
     executable = shutil.which("ffprobe")
     if executable is None:
         raise FileNotFoundError("ffprobe not found on PATH")
@@ -18,7 +18,7 @@ def run_ffprobe(file_path: Path, flag: str) -> dict:
             "error",
             "-print_format",
             "json",
-            flag,
+            *flags,
             str(file_path),
         ],
         capture_output=True,
@@ -37,6 +37,10 @@ def run_ffprobe(file_path: Path, flag: str) -> dict:
         return json.loads(stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"ffprobe returned invalid JSON for {file_path}: {exc}") from exc
+
+
+def probe_media(file_path: Path) -> dict:
+    return run_ffprobe(file_path, "-show_format", "-show_streams", "-show_chapters")
 
 
 def has_chapters(file_path: Path) -> bool:

@@ -44,6 +44,15 @@ class TvStructureTests(TestCase):
         self.assertTrue(any("show name" in violation for violation in violations))
         self.assertTrue(any("file year" in violation for violation in violations))
 
+    def test_episode_season_must_match_season_directory(self):
+        self.create_episode("The Office (2005)/Season 01/The Office (2005) - S02E01.mkv")
+
+        violations = validate_tv_directory(self.root)
+
+        self.assertEqual(len(violations), 1)
+        self.assertIn("S02", violations[0])
+        self.assertIn("Season 01", violations[0])
+
     def test_missing_root_raises_file_not_found(self):
         with self.assertRaises(FileNotFoundError):
             validate_tv_directory(self.root / "missing")
