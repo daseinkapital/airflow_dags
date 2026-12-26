@@ -14,6 +14,10 @@ def run_bandcamp_sync(
     cookie = Path(cookie_path)
     staging = Path(staging_dir)
     music = Path(music_dir)
+    if staging.expanduser().resolve() == music.expanduser().resolve():
+        raise ValueError(
+            f"Bandcamp staging_dir and music_dir must be different directories: {staging}"
+        )
     staging.mkdir(parents=True, exist_ok=True)
     music.mkdir(parents=True, exist_ok=True)
 
@@ -76,6 +80,10 @@ def merge_album_into_music(
     music = Path(music_dir)
     music.mkdir(parents=True, exist_ok=True)
     destination = music / source.name
+    if source.expanduser().resolve() == destination.expanduser().resolve():
+        raise ValueError(
+            f"Refusing to merge album directory into itself: {source}"
+        )
     destination.mkdir(parents=True, exist_ok=True)
 
     for source_root, _, files in os.walk(source):

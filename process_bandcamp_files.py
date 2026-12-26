@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from prefect import flow, task, unmapped
 
 from media_helpers.bandcamp import (
@@ -43,6 +45,10 @@ def process_bandcamp_files(
     staging_dir: str = str(BANDCAMP_STAGING_DIR),
     music_dir: str = str(MUSIC_DIR),
 ) -> list[str]:
+    if Path(staging_dir).expanduser().resolve() == Path(music_dir).expanduser().resolve():
+        raise ValueError(
+            f"staging_dir and music_dir must be different directories: {staging_dir}"
+        )
     synced_dir = sync_bandcamp_downloads(
         cookie_path=cookie_path,
         staging_dir=staging_dir,

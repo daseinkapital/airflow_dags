@@ -77,3 +77,16 @@ class BandcampTests(TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "exit code 3"):
             run_bandcamp_sync(self.cookie, self.staging, self.music)
+
+    def test_merge_and_sync_reject_same_staging_and_music_directory(self):
+        album = self.music / "Artist - Album"
+        album.mkdir(parents=True)
+        track = album / "track.mp3"
+        track.write_text("existing-track", encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "into itself"):
+            merge_album_into_music(album, self.music)
+        self.assertEqual(track.read_text(encoding="utf-8"), "existing-track")
+
+        with self.assertRaisesRegex(ValueError, "different directories"):
+            run_bandcamp_sync(self.cookie, self.music, self.music)
