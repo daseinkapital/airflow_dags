@@ -87,9 +87,15 @@ class PrefectFlowsExecutionTests(TestCase):
                 media_compliance_check.tv_library_structure_check(tv_root="/tmp/tv")
 
     def test_validate_music_library_flow(self):
+        import logging
+
+        def fake_validate_stage(stage_dir, dry_run, artist_limit):
+            logging.getLogger("music_library.pipeline").info("Preview: Artist - Album")
+            return {"albums": []}
+
         fake_music_library = types.ModuleType("music_library")
         fake_music_library.__path__ = []
-        fake_music_library.validate_stage = MagicMock(return_value={"albums": []})
+        fake_music_library.validate_stage = MagicMock(side_effect=fake_validate_stage)
         fake_music_library.promote_from_summary = MagicMock(
             return_value={"validation_errors": [], "promotion_errors": [], "promoted": 1}
         )
@@ -109,13 +115,18 @@ class PrefectFlowsExecutionTests(TestCase):
             sys.modules.pop("music_library_promotion", None)
             mod = importlib.import_module("music_library_promotion")
 
-            result = mod.validate_music_library(
-                music_stage_dir="/tmp/stage",
-                music_prod_dir="/tmp/prod",
-                dry_run=True,
-                artist_limit=2,
-            )
+            captured_logs: list[tuple[int, str]] = []
+            mock_run_logger = MagicMock()
+            mock_run_logger.log.side_effect = lambda lvl, msg: captured_logs.append((lvl, msg))
+            with patch.object(mod, "get_run_logger", return_value=mock_run_logger):
+                result = mod.validate_music_library(
+                    music_stage_dir="/tmp/stage",
+                    music_prod_dir="/tmp/prod",
+                    dry_run=True,
+                    artist_limit=2,
+                )
             self.assertEqual(result["promoted"], 1)
+            self.assertIn((logging.INFO, "Preview: Artist - Album"), captured_logs)
             fake_music_library.validate_stage.assert_called_once_with("/tmp/stage", True, 2)
             fake_music_library.promote_from_summary.assert_called_once_with(
                 {"albums": []},
