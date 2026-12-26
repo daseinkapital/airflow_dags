@@ -4,7 +4,7 @@ from subprocess import CompletedProcess
 from unittest import TestCase
 from unittest.mock import patch
 
-from media_helpers.ffprobe import has_chapters, run_ffprobe
+from media_helpers.ffprobe import has_chapters, probe_media, run_ffprobe
 
 
 class FfprobeTests(TestCase):
@@ -44,3 +44,15 @@ class FfprobeTests(TestCase):
 
         run_ffprobe_mock.return_value = json.loads('{"chapters": []}')
         self.assertFalse(has_chapters(Path("episode.mkv")))
+
+    @patch("media_helpers.ffprobe.run_ffprobe", return_value={"format": {}, "streams": [], "chapters": []})
+    def test_probe_media_requests_format_streams_and_chapters(self, run_ffprobe_mock):
+        result = probe_media(Path("episode.mkv"))
+
+        run_ffprobe_mock.assert_called_once_with(
+            Path("episode.mkv"),
+            "-show_format",
+            "-show_streams",
+            "-show_chapters",
+        )
+        self.assertEqual(result, {"format": {}, "streams": [], "chapters": []})

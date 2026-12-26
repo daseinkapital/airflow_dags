@@ -8,6 +8,8 @@ from media_helpers.config import (
     CHAPTER_STAGING_DIR,
     MUSIC_DIR,
     TV_ROOT,
+    TV_SCAN_CACHE_DB,
+    TV_SCAN_LOG_PATH,
 )
 from shared_utility.config import STORAGE_ROOT
 
@@ -25,6 +27,8 @@ class StorageConfigTests(TestCase):
             MUSIC_DIR: STORAGE_ROOT / "music",
             CHAPTER_STAGING_DIR: STORAGE_ROOT / "staging",
             CHAPTER_CACHE_DB: STORAGE_ROOT / "media_cache.db",
+            TV_SCAN_CACHE_DB: STORAGE_ROOT / "media_cache.db",
+            TV_SCAN_LOG_PATH: STORAGE_ROOT / "logs" / "tv_library_scan.jsonl",
             Path(music_config.MUSIC_STAGE_DIR): STORAGE_ROOT / "staging" / "music" / "spytify",
             Path(music_config.MUSIC_PROD_DIR): STORAGE_ROOT / "music" / "spytify",
         }

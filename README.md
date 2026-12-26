@@ -85,6 +85,38 @@ All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), re
 
 ---
 
+## TV Library DAGs
+
+### TV Library Scan (`scan_tv_library`)
+
+- **DAG file:** `scan_tv_library.py`
+- **Helpers:** `media_helpers/tv_scan.py`, `media_helpers/ffprobe.py`, `media_helpers/tv_structure.py`, `media_helpers/config.py`
+- **Schedule:** Manual (`schedule=None`)
+- **Tags:** `media`, `tv`, `ffmpeg`
+- **Default paths:**
+  - TV root: `<STORAGE_ROOT>/tv`
+  - JSONL log: `<STORAGE_ROOT>/logs/tv_library_scan.jsonl`
+  - State DB: `<STORAGE_ROOT>/media_cache.db` (`tv_library_scan_state` table)
+- **Parameters:**
+  - `tv_root` (`string`): TV library directory to scan.
+  - `log_path` (`string`): Destination JSONL file for structured per-file check records.
+  - `cache_db` (`string`): SQLite database storing `(relative_path, file_size, mtime)` to skip unchanged files.
+  - `max_parallel` (`integer`, default `4`): Maximum number of files inspected concurrently.
+  - `force_rescan` (`boolean`, default `False`): Re-check all files even if unchanged since the last scan.
+
+#### Checks & Output
+
+Skips files modified within 60 seconds (write-stability window) and files whose `(file_size, mtime)` match the SQLite state table, prunes deleted/moved paths from state, and appends one JSON object per inspected file to `log_path`:
+
+- **Chapters:** `has_chapters`, `chapter_count` (via `ffprobe`)
+- **Duration:** `duration_seconds` (via `ffprobe`)
+- **Max volume:** `max_volume_db`, `mean_volume_db` (via `ffmpeg -af volumedetect`, audio-only)
+- **Subtitles:** `has_subtitles`, `subtitle_languages`, `subtitles` (`index`, `language`, `codec`, `title`, `default`, `forced`)
+- **Languages:** `audio_languages` (ISO language codes, defaulting missing tags to `"und"`)
+- **Naming compliance:** `structure_valid`, `structure_violations` validating `<Show Name (Year)>/Season <##>/<Show Name (Year)> - S##E##[ - <Episode Title>].ext`
+
+---
+
 ## Running Tests
 
 ```bash

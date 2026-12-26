@@ -39,7 +39,8 @@ def validate_episode_path(path: Path, root: Path) -> list[str]:
             f"{relative}: folder '{show_dir}' is not in the format 'Show Name (Year)'"
         )
 
-    if not SEASON_DIR_RE.fullmatch(season_dir):
+    season_match = SEASON_DIR_RE.fullmatch(season_dir)
+    if not season_match:
         violations.append(
             f"{relative}: season folder '{season_dir}' is not in the format 'Season 0X'"
         )
@@ -60,6 +61,11 @@ def validate_episode_path(path: Path, root: Path) -> list[str]:
             violations.append(
                 f"{relative}: episode file year '{file_match.group('year')}' does not match folder year '{show_year}'"
             )
+
+    if season_match is not None and file_match.group("season") != season_match.group("season"):
+        violations.append(
+            f"{relative}: episode file season 'S{file_match.group('season')}' does not match folder '{season_dir}'"
+        )
 
     if Path(episode_name).suffix.lower() not in TV_STRUCTURE_VIDEO_SUFFIXES:
         violations.append(
