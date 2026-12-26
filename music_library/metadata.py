@@ -178,16 +178,16 @@ def find_release(artist: str, *, album: str = '', track: str = '') -> dict | Non
     releases = prefer(result.get('release-list', []), lambda r: release_artist_matches(r, artist))
     query = normalize(album)
     if query:
-        exact = [
-            r for r in releases
-            if normalize(album_title(r)) == query or normalize(r.get('title')) == query
-        ]
-        if exact:
-            releases = exact
+        exact_title = [r for r in releases if normalize(r.get('title')) == query]
+        exact_group = [r for r in releases if normalize(album_title(r)) == query]
+        if exact_title:
+            releases = exact_title
+        elif exact_group:
+            releases = exact_group
         else:
             partial = [
                 r for r in releases
-                if query in normalize(album_title(r)) or query in normalize(r.get('title'))
+                if query in normalize(r.get('title')) or query in normalize(album_title(r))
             ]
             if partial:
                 releases = partial

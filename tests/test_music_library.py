@@ -256,6 +256,32 @@ class MetadataResolutionTests(TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match['id'], 'rel-comp')
 
+    @patch('music_library.metadata._mb_throttle')
+    @patch('music_library.metadata.musicbrainzngs.search_releases')
+    def test_find_release_prefers_exact_edition_title_over_release_group_match(self, search_releases, _throttle):
+        search_releases.return_value = {
+            'release-list': [
+                {
+                    'id': 'rel-deluxe',
+                    'title': 'Kid A (Deluxe Edition)',
+                    'artist-credit': [{'artist': {'name': 'Radiohead'}}],
+                    'release-group': {'id': 'rg-kida', 'title': 'Kid A'},
+                    'medium-list': [{'format': 'Digital Media'}],
+                },
+                {
+                    'id': 'rel-standard',
+                    'title': 'Kid A',
+                    'artist-credit': [{'artist': {'name': 'Radiohead'}}],
+                    'release-group': {'id': 'rg-kida', 'title': 'Kid A'},
+                    'medium-list': [{'format': 'Digital Media'}],
+                },
+            ]
+        }
+
+        match = metadata.find_release('Radiohead', album='Kid A')
+        self.assertIsNotNone(match)
+        self.assertEqual(match['id'], 'rel-standard')
+
 
 class TrackSyncTests(TestCase):
     def setUp(self):
