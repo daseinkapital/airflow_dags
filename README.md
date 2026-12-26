@@ -117,6 +117,35 @@ Skips files modified within 60 seconds (write-stability window) and files whose 
 
 ---
 
+## YouTube DAGs
+
+### YouTube Playlist Sync (`sync_youtube_playlists`)
+
+- **DAG file:** `sync_youtube_playlists.py`
+- **Helpers:** `media_helpers/youtube_playlist.py`, `media_helpers/config.py`
+- **Schedule:** Daily (`@daily`)
+- **Tags:** `media`, `youtube`, `yt-dlp`
+- **Default mappings (`YOUTUBE_PLAYLIST_MAPPINGS` in `media_helpers/config.py`):**
+  - `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `music_videos` (`<STORAGE_ROOT>/music_videos`)
+  - Add more playlists by adding `"playlist_url": "folder"` entries to `YOUTUBE_PLAYLIST_MAPPINGS` or via the `playlists` DAG param.
+- **Parameters:**
+  - `playlists` (`object`): Mapping of `playlist_url -> folder`. Folder paths must stay within `STORAGE_ROOT` (relative paths resolve beneath `STORAGE_ROOT`).
+  - `dry_run` (`boolean`, default `False`): Check playlists for new videos without updating archives or downloading.
+
+#### Task Flow
+
+`check_playlists` -> `download_playlist.expand(...)`
+
+1. **`check_playlists` (`media_helpers.youtube_playlist.plan_playlist_downloads`)**
+   - Reads `<output_dir>/.yt-dlp-archive.txt` and scans existing video files for legacy trailing `[VIDEO_ID]` markers, seeding any discovered disk IDs into the archive so future downloads can omit the video ID from filenames.
+   - Runs `yt-dlp --flat-playlist --dump-json --playlist-reverse` to inspect each playlist from the bottom (newest additions) upward and terminates immediately upon hitting that playlist's watermark (`.yt-dlp-watermark-<list_id>.txt`) — or the first known video ID on initial bootstrap — while skipping videos already in the shared folder archive so multiple playlists can safely target the same folder.
+   - Emits download plans only for playlists with new videos (returning `[]` when up to date or in `dry_run` mode so the downstream download task is skipped).
+2. **`download_playlist` (`media_helpers.youtube_playlist.download_playlist_videos`)**
+   - Dynamically mapped across playlists with new videos; skipped automatically when no new videos exist.
+   - Downloads each newly discovered video into a per-video staging directory as MP4 (`bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b` with `--merge-output-format mp4 --remux-video mp4`) using `%(title)s.%(ext)s`, moves it into `<output_dir>` (disambiguating same-title collisions as `Title (2).mp4`), and updates `.yt-dlp-archive.txt` and the playlist watermark only after files are in place.
+
+---
+
 ## Running Tests
 
 ```bash

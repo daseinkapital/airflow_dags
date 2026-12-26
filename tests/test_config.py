@@ -10,6 +10,7 @@ from media_helpers.config import (
     TV_ROOT,
     TV_SCAN_CACHE_DB,
     TV_SCAN_LOG_PATH,
+    YOUTUBE_PLAYLIST_MAPPINGS,
 )
 from shared_utility.config import STORAGE_ROOT
 
@@ -36,3 +37,10 @@ class StorageConfigTests(TestCase):
         for configured_path, expected_path in expected_paths.items():
             with self.subTest(configured_path=configured_path):
                 self.assertEqual(configured_path, expected_path)
+
+        self.assertEqual(
+            YOUTUBE_PLAYLIST_MAPPINGS,
+            {
+                "https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7": "music_videos",
+            },
+        )

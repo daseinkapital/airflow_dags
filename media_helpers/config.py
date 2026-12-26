@@ -15,6 +15,13 @@ TV_SCAN_MAX_PARALLEL = 4
 WRITE_STABILITY_SECONDS = 60
 MEDIA_TYPE = "tv"
 
+YOUTUBE_ARCHIVE_FILENAME = ".yt-dlp-archive.txt"
+YOUTUBE_DEFAULT_FORMAT = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+YOUTUBE_OUTPUT_TEMPLATE = "%(title)s.%(ext)s"
+YOUTUBE_PLAYLIST_MAPPINGS: dict[str, str] = {
+    "https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7": "music_videos",
+}
+
 TV_STRUCTURE_VIDEO_SUFFIXES = frozenset(
     {
         ".avi",
