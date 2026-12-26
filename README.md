@@ -117,6 +117,34 @@ Skips files modified within 60 seconds (write-stability window) and files whose 
 
 ---
 
+## YouTube DAGs
+
+### YouTube Playlist Sync (`sync_youtube_playlists`)
+
+- **DAG file:** `sync_youtube_playlists.py`
+- **Helpers:** `media_helpers/youtube_playlist.py`, `media_helpers/config.py`
+- **Schedule:** Daily (`@daily`)
+- **Tags:** `media`, `youtube`, `yt-dlp`
+- **Default targets:**
+  - `music_videos`: `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `<STORAGE_ROOT>/music_videos`
+- **Parameters:**
+  - `playlists` (`array`): List of `{name, playlist_url, output_dir}` targets. Relative `output_dir` values resolve under `STORAGE_ROOT`.
+  - `dry_run` (`boolean`, default `False`): Check playlists for new videos without updating archives or downloading.
+
+#### Task Flow
+
+`check_playlists` -> `download_playlist.expand(...)`
+
+1. **`check_playlists` (`media_helpers.youtube_playlist.plan_playlist_downloads`)**
+   - Reads `<output_dir>/.yt-dlp-archive.txt` and scans existing video files for legacy trailing `[VIDEO_ID]` markers, seeding any discovered disk IDs into the archive so future downloads can omit the video ID from filenames.
+   - Runs `yt-dlp --flat-playlist --dump-json --playlist-reverse` to inspect playlists from the bottom (newest additions) upward and terminates immediately upon encountering the first known video ID.
+   - Emits download plans only for playlists with new videos (returning `[]` when up to date or in `dry_run` mode so the downstream download task is skipped).
+2. **`download_playlist` (`media_helpers.youtube_playlist.download_playlist_videos`)**
+   - Dynamically mapped across playlists with new videos; skipped automatically when no new videos exist.
+   - Downloads only the newly discovered video URLs as MP4 (`bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b` with `--merge-output-format mp4`) using `%(title)s.%(ext)s` and `--download-archive <output_dir>/.yt-dlp-archive.txt`.
+
+---
+
 ## Running Tests
 
 ```bash

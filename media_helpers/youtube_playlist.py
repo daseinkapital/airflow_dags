@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from media_helpers.config import (
+    TV_SCAN_VIDEO_SUFFIXES,
+    YOUTUBE_ARCHIVE_FILENAME,
+    YOUTUBE_DEFAULT_FORMAT,
+    YOUTUBE_OUTPUT_TEMPLATE,
+)
+from shared_utility.config import STORAGE_ROOT
+
+
+YOUTUBE_VIDEO_SUFFIXES = TV_SCAN_VIDEO_SUFFIXES | frozenset({".flv"})
+YOUTUBE_ID_IN_STEM_RE = re.compile(r"\[([A-Za-z0-9_-]{11})\]\s*$")
+UNAVAILABLE_TITLES = frozenset({"[Private video]", "[Deleted video]"})
+
+
+def resolve_output_dir(
+    output_dir: str | Path,
+    *,
+    storage_root: Path = STORAGE_ROOT,
+) -> Path:
+    path = Path(output_dir)
+    if path.is_absolute():
+        return path
+    return storage_root / path
+
+
+def extract_video_id_from_filename(filename: str) -> str | None:
+    path = Path(filename)
+    if path.suffix.lower() not in YOUTUBE_VIDEO_SUFFIXES:
+        return None
+    match = YOUTUBE_ID_IN_STEM_RE.search(path.stem)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def discover_disk_video_ids(output_dir: str | Path) -> set[str]:
+    directory = Path(output_dir)
+    if not directory.exists():
+        return set()
+    if not directory.is_dir():
+        raise NotADirectoryError(f"Output path is not a directory: {directory}")
+
+    discovered: set[str] = set()
+    for entry in directory.iterdir():
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        video_id = extract_video_id_from_filename(entry.name)
+        if video_id is not None:
+            discovered.add(video_id)
+    return discovered
+
+
+def read_archive_ids(archive_path: str | Path) -> set[str]:
+    archive = Path(archive_path)
+    if not archive.exists():
+        return set()
+
+    ids: set[str] = set()
+    for raw_line in archive.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            ids.add(parts[1])
+    return ids
+
+
+def sync_archive_from_folder(
+    output_dir: str | Path,
+    archive_path: str | Path,
+    *,
+    dry_run: bool = False,
+) -> set[str]:
+    archive = Path(archive_path)
+    archive_ids = read_archive_ids(archive)
+    disk_ids = discover_disk_video_ids(output_dir)
+    missing_from_archive = sorted(disk_ids - archive_ids)
+
+    if missing_from_archive and not dry_run:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        needs_leading_newline = False
+        if archive.exists() and archive.stat().st_size > 0:
+            with archive.open("rb") as handle:
+                handle.seek(-1, 2)
+                needs_leading_newline = handle.read(1) != b"\n"
+
+        with archive.open("a", encoding="utf-8") as handle:
+            if needs_leading_newline:
+                handle.write("\n")
+            for video_id in missing_from_archive:
+                handle.write(f"youtube {video_id}\n")
+
+    return archive_ids | disk_ids
+
+
+def _normalize_video_url(entry: dict[str, Any], video_id: str) -> str:
+    for key in ("webpage_url", "url"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def find_new_playlist_videos(
+    playlist_url: str,
+    known_ids: set[str],
+    *,
+    ytdlp_bin: str = "yt-dlp",
+) -> list[dict[str, str]]:
+    command = [
+        ytdlp_bin,
+        "--flat-playlist",
+        "--dump-json",
+        "--playlist-reverse",
+        "--no-warnings",
+        playlist_url,
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"yt-dlp executable not found: {ytdlp_bin}"
+        ) from exc
+
+    new_videos: list[dict[str, str]] = []
+    seen_new_ids: set[str] = set()
+    stopped_early = False
+
+    if process.stdout is not None:
+        for raw_line in process.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as exc:
+                process.terminate()
+                process.wait()
+                raise RuntimeError(
+                    f"Invalid JSON from yt-dlp for {playlist_url}: {line}"
+                ) from exc
+
+            video_id = str(entry.get("id") or "").strip()
+            if not video_id:
+                continue
+
+            if video_id in known_ids:
+                stopped_early = True
+                break
+
+            title = str(entry.get("title") or "").strip()
+            if title in UNAVAILABLE_TITLES:
+                continue
+
+            if video_id in seen_new_ids:
+                continue
+            seen_new_ids.add(video_id)
+
+            new_videos.append(
+                {
+                    "id": video_id,
+                    "title": title or video_id,
+                    "url": _normalize_video_url(entry, video_id),
+                }
+            )
+
+    if stopped_early:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+    else:
+        stderr_output = process.stderr.read() if process.stderr is not None else ""
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+        return_code = process.wait()
+        if return_code != 0:
+            detail = stderr_output.strip() or f"exit code {return_code}"
+            raise RuntimeError(
+                f"yt-dlp playlist check failed for {playlist_url}: {detail}"
+            )
+
+    new_videos.reverse()
+    return new_videos
+
+
+def plan_playlist_downloads(
+    playlists: list[dict[str, str]],
+    *,
+    dry_run: bool = False,
+    storage_root: Path = STORAGE_ROOT,
+    ytdlp_bin: str = "yt-dlp",
+) -> list[dict[str, Any]]:
+    plans: list[dict[str, Any]] = []
+
+    for target in playlists:
+        playlist_url = str(target.get("playlist_url") or "").strip()
+        raw_output_dir = str(target.get("output_dir") or "").strip()
+        if not playlist_url or not raw_output_dir:
+            raise ValueError(
+                f"Each playlist target must define 'playlist_url' and 'output_dir': {target}"
+            )
+
+        output_dir = resolve_output_dir(raw_output_dir, storage_root=storage_root)
+        name = str(target.get("name") or output_dir.name)
+        archive_path = output_dir / YOUTUBE_ARCHIVE_FILENAME
+
+        known_ids = sync_archive_from_folder(
+            output_dir,
+            archive_path,
+            dry_run=dry_run,
+        )
+        new_videos = find_new_playlist_videos(
+            playlist_url,
+            known_ids,
+            ytdlp_bin=ytdlp_bin,
+        )
+
+        print(
+            f"[{name}] Known videos: {len(known_ids)}, new videos to download: {len(new_videos)}"
+        )
+        if not new_videos:
+            continue
+
+        if dry_run:
+            for video in new_videos:
+                print(f"[{name}] [dry_run] Would download: {video['title']} ({video['id']})")
+            continue
+
+        plans.append(
+            {
+                "name": name,
+                "playlist_url": playlist_url,
+                "output_dir": str(output_dir),
+                "archive_path": str(archive_path),
+                "new_videos": new_videos,
+            }
+        )
+
+    return plans
+
+
+def download_playlist_videos(
+    plan: dict[str, Any],
+    *,
+    ytdlp_bin: str = "yt-dlp",
+) -> dict[str, Any]:
+    name = str(plan.get("name") or "")
+    output_dir = Path(plan["output_dir"])
+    archive_path = Path(plan["archive_path"])
+    new_videos: list[dict[str, str]] = list(plan.get("new_videos") or [])
+
+    if not new_videos:
+        print(f"[{name}] No new videos to download; skipping.")
+        return {
+            "name": name,
+            "output_dir": str(output_dir),
+            "downloaded_count": 0,
+            "video_ids": [],
+        }
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+
+    command = [
+        ytdlp_bin,
+        "--download-archive",
+        str(archive_path),
+        "-f",
+        YOUTUBE_DEFAULT_FORMAT,
+        "--merge-output-format",
+        "mp4",
+        "--no-playlist",
+        "--no-overwrites",
+        "-o",
+        str(output_dir / YOUTUBE_OUTPUT_TEMPLATE),
+        "--",
+        *[video["url"] for video in new_videos],
+    ]
+    print(f"[{name}] Downloading {len(new_videos)} new video(s) to {output_dir}")
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"yt-dlp executable not found: {ytdlp_bin}"
+        ) from exc
+
+    if process.stdout is not None:
+        for line in process.stdout:
+            print(line, end="")
+        process.stdout.close()
+
+    return_code = process.wait()
+    if return_code != 0:
+        raise RuntimeError(
+            f"yt-dlp download failed for {name} with exit code {return_code}"
+        )
+
+    return {
+        "name": name,
+        "output_dir": str(output_dir),
+        "downloaded_count": len(new_videos),
+        "video_ids": [video["id"] for video in new_videos],
+    }

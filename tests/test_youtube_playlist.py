@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+from media_helpers.config import YOUTUBE_ARCHIVE_FILENAME, YOUTUBE_DEFAULT_FORMAT
+from media_helpers.youtube_playlist import (
+    discover_disk_video_ids,
+    download_playlist_videos,
+    extract_video_id_from_filename,
+    find_new_playlist_videos,
+    plan_playlist_downloads,
+    sync_archive_from_folder,
+)
+
+
+def _jsonl_lines(entries: list[dict]) -> list[str]:
+    return [json.dumps(entry) + "\n" for entry in entries]
+
+
+class YoutubePlaylistTests(TestCase):
+    def setUp(self):
+        self.temporary_directory = TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.output_dir = self.root / "music_videos"
+        self.output_dir.mkdir()
+        self.archive_path = self.output_dir / YOUTUBE_ARCHIVE_FILENAME
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_extract_video_id_from_filename_matches_trailing_ytdlp_id(self):
+        self.assertEqual(
+            extract_video_id_from_filename("Artist - Track [dQw4w9WgXcQ].mp4"),
+            "dQw4w9WgXcQ",
+        )
+        self.assertEqual(
+            extract_video_id_from_filename(
+                "Artist - Track [Official HD] [abc_123-XYZ].mkv"
+            ),
+            "abc_123-XYZ",
+        )
+        self.assertIsNone(extract_video_id_from_filename("Clean Title.mp4"))
+        self.assertIsNone(
+            extract_video_id_from_filename("Notes [dQw4w9WgXcQ].txt")
+        )
+
+    def test_discover_disk_video_ids_handles_missing_and_non_directory(self):
+        missing = self.root / "does_not_exist"
+        self.assertEqual(discover_disk_video_ids(missing), set())
+
+        not_a_dir = self.root / "file.mp4"
+        not_a_dir.touch()
+        with self.assertRaises(NotADirectoryError):
+            discover_disk_video_ids(not_a_dir)
+
+    def test_sync_archive_seeds_disk_ids_and_preserves_existing_entries(self):
+        (self.output_dir / "Song A [aaaaaaaaaaa].mp4").touch()
+        (self.output_dir / "Song B [bbbbbbbbbbb].webm").touch()
+        (self.output_dir / "Clean Song.mp4").touch()
+        (self.output_dir / ".hidden [ccccccccccc].mp4").touch()
+        self.archive_path.write_text("youtube ddddddddddd", encoding="utf-8")
+
+        known_ids = sync_archive_from_folder(self.output_dir, self.archive_path)
+
+        self.assertEqual(
+            known_ids,
+            {"aaaaaaaaaaa", "bbbbbbbbbbb", "ddddddddddd"},
+        )
+        lines = self.archive_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            lines,
+            [
+                "youtube ddddddddddd",
+                "youtube aaaaaaaaaaa",
+                "youtube bbbbbbbbbbb",
+            ],
+        )
+
+    def test_sync_archive_dry_run_does_not_write_file(self):
+        (self.output_dir / "Song A [aaaaaaaaaaa].mp4").touch()
+
+        known_ids = sync_archive_from_folder(
+            self.output_dir,
+            self.archive_path,
+            dry_run=True,
+        )
+
+        self.assertEqual(known_ids, {"aaaaaaaaaaa"})
+        self.assertFalse(self.archive_path.exists())
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_find_new_playlist_videos_stops_at_first_known_id(self, popen):
+        consumed = []
+
+        def stream():
+            entries = [
+                {"id": "new00000002", "title": "Newest Video"},
+                {"id": "priv0000001", "title": "[Private video]"},
+                {"id": "new00000001", "title": "Second Newest"},
+                {"id": "known000001", "title": "Already Downloaded"},
+                {"id": "older000001", "title": "Should Never Be Read"},
+            ]
+            for line in _jsonl_lines(entries):
+                consumed.append(line)
+                yield line
+
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.side_effect = lambda: stream()
+        process.stderr = MagicMock()
+        process.wait.return_value = -15
+        popen.return_value = process
+
+        new_videos = find_new_playlist_videos(
+            "https://www.youtube.com/playlist?list=PLtest",
+            {"known000001"},
+        )
+
+        self.assertEqual(
+            new_videos,
+            [
+                {
+                    "id": "new00000001",
+                    "title": "Second Newest",
+                    "url": "https://www.youtube.com/watch?v=new00000001",
+                },
+                {
+                    "id": "new00000002",
+                    "title": "Newest Video",
+                    "url": "https://www.youtube.com/watch?v=new00000002",
+                },
+            ],
+        )
+        self.assertEqual(len(consumed), 4)
+        process.terminate.assert_called_once()
+        command = popen.call_args.args[0]
+        self.assertIn("--flat-playlist", command)
+        self.assertIn("--playlist-reverse", command)
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_find_new_playlist_videos_returns_empty_when_up_to_date(self, popen):
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.return_value = iter(
+            _jsonl_lines(
+                [
+                    {"id": "known000001", "title": "Latest Already On Disk"},
+                    {"id": "older000001", "title": "Older"},
+                ]
+            )
+        )
+        process.stderr = MagicMock()
+        process.wait.return_value = 0
+        popen.return_value = process
+
+        new_videos = find_new_playlist_videos(
+            "https://www.youtube.com/playlist?list=PLtest",
+            {"known000001"},
+        )
+
+        self.assertEqual(new_videos, [])
+        process.terminate.assert_called_once()
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_find_new_playlist_videos_raises_on_ytdlp_error(self, popen):
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.return_value = iter([])
+        process.stderr = MagicMock()
+        process.stderr.read.return_value = "ERROR: Unable to download webpage"
+        process.wait.return_value = 1
+        popen.return_value = process
+
+        with self.assertRaisesRegex(RuntimeError, "Unable to download webpage"):
+            find_new_playlist_videos(
+                "https://www.youtube.com/playlist?list=PLbad",
+                set(),
+            )
+
+    @patch("media_helpers.youtube_playlist.find_new_playlist_videos")
+    def test_plan_playlist_downloads_skips_up_to_date_and_resolves_relative_dir(
+        self,
+        mock_find,
+    ):
+        mock_find.side_effect = [
+            [],
+            [
+                {
+                    "id": "new00000001",
+                    "title": "New Video",
+                    "url": "https://www.youtube.com/watch?v=new00000001",
+                }
+            ],
+        ]
+
+        plans = plan_playlist_downloads(
+            [
+                {
+                    "name": "up_to_date",
+                    "playlist_url": "https://www.youtube.com/playlist?list=PL1",
+                    "output_dir": str(self.output_dir),
+                },
+                {
+                    "name": "has_new",
+                    "playlist_url": "https://www.youtube.com/playlist?list=PL2",
+                    "output_dir": "custom_videos",
+                },
+            ],
+            storage_root=self.root,
+        )
+
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["name"], "has_new")
+        self.assertEqual(plans[0]["output_dir"], str(self.root / "custom_videos"))
+        self.assertEqual(
+            plans[0]["archive_path"],
+            str(self.root / "custom_videos" / YOUTUBE_ARCHIVE_FILENAME),
+        )
+
+    @patch("media_helpers.youtube_playlist.find_new_playlist_videos")
+    def test_plan_playlist_downloads_dry_run_returns_empty_plans(self, mock_find):
+        mock_find.return_value = [
+            {
+                "id": "new00000001",
+                "title": "New Video",
+                "url": "https://www.youtube.com/watch?v=new00000001",
+            }
+        ]
+
+        plans = plan_playlist_downloads(
+            [
+                {
+                    "name": "music_videos",
+                    "playlist_url": "https://www.youtube.com/playlist?list=PL1",
+                    "output_dir": str(self.output_dir),
+                }
+            ],
+            dry_run=True,
+        )
+
+        self.assertEqual(plans, [])
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_download_playlist_videos_uses_mp4_archive_and_clean_filename(
+        self,
+        popen,
+    ):
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.return_value = iter(["[download] 100%\n"])
+        process.wait.return_value = 0
+        popen.return_value = process
+
+        plan = {
+            "name": "music_videos",
+            "playlist_url": "https://www.youtube.com/playlist?list=PL1",
+            "output_dir": str(self.output_dir),
+            "archive_path": str(self.archive_path),
+            "new_videos": [
+                {
+                    "id": "new00000001",
+                    "title": "New Video",
+                    "url": "https://www.youtube.com/watch?v=new00000001",
+                }
+            ],
+        }
+
+        result = download_playlist_videos(plan)
+
+        self.assertEqual(result["downloaded_count"], 1)
+        self.assertEqual(result["video_ids"], ["new00000001"])
+        command = popen.call_args.args[0]
+        self.assertEqual(command[0], "yt-dlp")
+        self.assertIn("--download-archive", command)
+        self.assertIn(str(self.archive_path), command)
+        self.assertIn(YOUTUBE_DEFAULT_FORMAT, command)
+        self.assertIn("--merge-output-format", command)
+        self.assertIn("mp4", command)
+        self.assertIn("--no-playlist", command)
+        self.assertIn("--no-overwrites", command)
+        output_arg = command[command.index("-o") + 1]
+        self.assertEqual(output_arg, str(self.output_dir / "%(title)s.%(ext)s"))
+        self.assertNotIn("%(id)s", output_arg)
+        self.assertEqual(command[-1], "https://www.youtube.com/watch?v=new00000001")
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_download_playlist_videos_raises_on_failure(self, popen):
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.return_value = iter([])
+        process.wait.return_value = 2
+        popen.return_value = process
+
+        plan = {
+            "name": "music_videos",
+            "output_dir": str(self.output_dir),
+            "archive_path": str(self.archive_path),
+            "new_videos": [
+                {
+                    "id": "new00000001",
+                    "title": "New Video",
+                    "url": "https://www.youtube.com/watch?v=new00000001",
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "exit code 2"):
+            download_playlist_videos(plan)

@@ -10,6 +10,7 @@ from media_helpers.config import (
     TV_ROOT,
     TV_SCAN_CACHE_DB,
     TV_SCAN_LOG_PATH,
+    YOUTUBE_MUSIC_VIDEOS_DIR,
 )
 from shared_utility.config import STORAGE_ROOT
 
@@ -29,6 +30,7 @@ class StorageConfigTests(TestCase):
             CHAPTER_CACHE_DB: STORAGE_ROOT / "media_cache.db",
             TV_SCAN_CACHE_DB: STORAGE_ROOT / "media_cache.db",
             TV_SCAN_LOG_PATH: STORAGE_ROOT / "logs" / "tv_library_scan.jsonl",
+            YOUTUBE_MUSIC_VIDEOS_DIR: STORAGE_ROOT / "music_videos",
             Path(music_config.MUSIC_STAGE_DIR): STORAGE_ROOT / "staging" / "music" / "spytify",
             Path(music_config.MUSIC_PROD_DIR): STORAGE_ROOT / "music" / "spytify",
         }
