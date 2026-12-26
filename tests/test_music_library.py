@@ -201,19 +201,22 @@ class MetadataResolutionTests(TestCase):
     @patch('music_library.metadata._mb_throttle')
     @patch('music_library.metadata.musicbrainzngs.get_release_by_id')
     @patch('music_library.metadata.musicbrainzngs.search_recordings')
-    def test_resolve_album_rejects_low_overlap_multitrack_folder(self, search_recordings, get_release, _throttle):
+    def test_resolve_album_rejects_partial_overlap_multitrack_folder(self, search_recordings, get_release, _throttle):
         search_recordings.return_value = {'recording-list': [{'release-list': [{'id': 'rel-1'}]}]}
         get_release.return_value = {
             'release': {
                 'id': 'rel-1',
-                'title': 'Unrelated Album',
+                'title': 'Half Matching Album',
                 'artist-credit': [{'artist': {'name': 'The Band'}}],
-                'release-group': {'id': 'rg-1', 'title': 'Unrelated Album'},
+                'release-group': {'id': 'rg-1', 'title': 'Half Matching Album'},
                 'medium-list': [
                     {
                         'position': '1',
                         'format': 'Digital Media',
-                        'track-list': [{'number': '1', 'recording': {'title': 'Song A'}}],
+                        'track-list': [
+                            {'number': '1', 'recording': {'title': 'Song A'}},
+                            {'number': '2', 'recording': {'title': 'Song B'}},
+                        ],
                     }
                 ],
             }

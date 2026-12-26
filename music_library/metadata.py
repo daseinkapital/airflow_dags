@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 import time
 from collections.abc import Callable
@@ -258,7 +257,6 @@ def resolve_album(artist: str, folder: str, files: list[Path]) -> AlbumInfo | No
     if not folder_keys:
         return None
 
-    min_overlap = 1 if len(folder_keys) == 1 else max(2, math.ceil(len(folder_keys) * 0.5))
     seen: set[str] = set()
     best: dict | None = None
     best_rank: tuple | None = None
@@ -276,22 +274,19 @@ def resolve_album(artist: str, folder: str, files: list[Path]) -> AlbumInfo | No
 
             tracks = release_tracks(release)
             release_keys = {title_key(name) for _, _, name in tracks}
-            overlap = len(folder_keys & release_keys)
-            if overlap < min_overlap:
+            if not folder_keys.issubset(release_keys):
                 continue
 
-            artist_match = release_artist_matches(release, artist)
-            if not artist_match:
+            if not release_artist_matches(release, artist):
                 continue
 
             rank = (
-                -overlap,
                 is_compilation_or_live(release),
                 not has_digital_media(release),
             )
             if best is None or rank < best_rank:
                 best, best_rank = release, rank
-            if overlap == len(folder_keys) and not is_compilation_or_live(release) and has_digital_media(release):
+            if rank == (False, False):
                 info = info_from_release(release, artist, folder)
                 if info:
                     log.info("Resolved to '%s'", info.album)
