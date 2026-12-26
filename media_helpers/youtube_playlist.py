@@ -104,6 +104,27 @@ def read_archive_ids(archive_path: str | Path) -> set[str]:
     return ids
 
 
+def _append_archive_ids(
+    archive_path: str | Path,
+    video_ids: list[str],
+) -> None:
+    if not video_ids:
+        return
+    archive = Path(archive_path)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    needs_leading_newline = False
+    if archive.exists() and archive.stat().st_size > 0:
+        with archive.open("rb") as handle:
+            handle.seek(-1, 2)
+            needs_leading_newline = handle.read(1) != b"\n"
+
+    with archive.open("a", encoding="utf-8") as handle:
+        if needs_leading_newline:
+            handle.write("\n")
+        for video_id in video_ids:
+            handle.write(f"youtube {video_id}\n")
+
+
 def sync_archive_from_folder(
     output_dir: str | Path,
     archive_path: str | Path,
@@ -116,18 +137,7 @@ def sync_archive_from_folder(
     missing_from_archive = sorted(disk_ids - archive_ids)
 
     if missing_from_archive and not dry_run:
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        needs_leading_newline = False
-        if archive.exists() and archive.stat().st_size > 0:
-            with archive.open("rb") as handle:
-                handle.seek(-1, 2)
-                needs_leading_newline = handle.read(1) != b"\n"
-
-        with archive.open("a", encoding="utf-8") as handle:
-            if needs_leading_newline:
-                handle.write("\n")
-            for video_id in missing_from_archive:
-                handle.write(f"youtube {video_id}\n")
+        _append_archive_ids(archive, missing_from_archive)
 
     return archive_ids | disk_ids
 
@@ -336,8 +346,12 @@ def download_playlist_videos(
     archive_path.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"[{name}] Downloading {len(new_videos)} new video(s) to {output_dir}")
+    archived_ids = read_archive_ids(archive_path)
     downloaded_ids: list[str] = []
     for video in new_videos:
+        video_id = video["id"]
+        if video_id in archived_ids:
+            continue
         video_url = validate_youtube_url(video["url"])
         with tempfile.TemporaryDirectory(
             prefix=".ytdlp-",
@@ -346,8 +360,6 @@ def download_playlist_videos(
             staging_dir = Path(temp_dir_name)
             command = [
                 ytdlp_bin,
-                "--download-archive",
-                str(archive_path),
                 "-f",
                 YOUTUBE_DEFAULT_FORMAT,
                 "--merge-output-format",
@@ -384,16 +396,24 @@ def download_playlist_videos(
                     f"yt-dlp download failed for {name} with exit code {return_code}"
                 )
 
-            for downloaded_file in sorted(staging_dir.iterdir()):
-                if not downloaded_file.is_file():
-                    continue
+            staged_files = [
+                path for path in sorted(staging_dir.iterdir()) if path.is_file()
+            ]
+            if not staged_files:
+                raise RuntimeError(
+                    f"yt-dlp produced no output file for {name} ({video_id})"
+                )
+
+            for downloaded_file in staged_files:
                 destination = _unique_destination_path(
                     output_dir,
                     downloaded_file.name,
                 )
                 shutil.move(str(downloaded_file), str(destination))
 
-        downloaded_ids.append(video["id"])
+        _append_archive_ids(archive_path, [video_id])
+        archived_ids.add(video_id)
+        downloaded_ids.append(video_id)
 
     return {
         "name": name,

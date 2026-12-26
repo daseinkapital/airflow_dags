@@ -300,10 +300,13 @@ class YoutubePlaylistTests(TestCase):
             (self.output_dir / "New Video.mp4").read_bytes(),
             b"video-data",
         )
+        self.assertEqual(
+            self.archive_path.read_text(encoding="utf-8").splitlines(),
+            ["youtube new00000001"],
+        )
         command = popen.call_args.args[0]
         self.assertEqual(command[0], "yt-dlp")
-        self.assertIn("--download-archive", command)
-        self.assertIn(str(self.archive_path), command)
+        self.assertNotIn("--download-archive", command)
         self.assertIn(YOUTUBE_DEFAULT_FORMAT, command)
         self.assertIn("--merge-output-format", command)
         self.assertIn("--remux-video", command)
@@ -313,6 +316,42 @@ class YoutubePlaylistTests(TestCase):
         self.assertTrue(output_arg.endswith("/%(title)s.%(ext)s"))
         self.assertNotIn("%(id)s", output_arg)
         self.assertEqual(command[-1], "https://www.youtube.com/watch?v=new00000001")
+
+    @patch("media_helpers.youtube_playlist.shutil.move", side_effect=OSError("disk full"))
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_download_playlist_videos_does_not_archive_when_move_fails(
+        self,
+        popen,
+        _mock_move,
+    ):
+        def fake_popen(command, **_kwargs):
+            output_arg = command[command.index("-o") + 1]
+            staging_dir = Path(output_arg).parent
+            (staging_dir / "New Video.mp4").write_bytes(b"video-data")
+            process = MagicMock()
+            process.stdout = MagicMock()
+            process.stdout.__iter__.return_value = iter([])
+            process.wait.return_value = 0
+            return process
+
+        popen.side_effect = fake_popen
+
+        plan = {
+            "name": "music_videos",
+            "output_dir": str(self.output_dir),
+            "new_videos": [
+                {
+                    "id": "fail0000001",
+                    "title": "New Video",
+                    "url": "https://www.youtube.com/watch?v=fail0000001",
+                }
+            ],
+        }
+
+        with self.assertRaises(OSError):
+            download_playlist_videos(plan, storage_root=self.root)
+
+        self.assertFalse(self.archive_path.exists())
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
     def test_download_playlist_videos_disambiguates_same_title_collisions(
