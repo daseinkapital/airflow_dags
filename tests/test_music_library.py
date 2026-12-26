@@ -368,6 +368,25 @@ class TrackSyncTests(TestCase):
         reloaded = tracks.File(mp3, easy=True)
         self.assertEqual(tracks.read_tag(reloaded, 'album'), 'Existing Valid Album')
 
+    def test_sync_track_replaces_dot_only_album_tag_with_resolved_album(self):
+        mp3 = create_mp3(
+            self.dir / '01 - Track One.mp3',
+            tags={
+                'artist': 'Band',
+                'albumartist': 'Band',
+                'album': '...',
+                'tracknumber': '1',
+                'title': 'Track One',
+            },
+        )
+        info = metadata.AlbumInfo('Band', 'Real Album')
+
+        _, errors = tracks.sync_track(mp3, info, set_album=True, apply=True)
+
+        self.assertEqual(errors, [])
+        reloaded = tracks.File(mp3, easy=True)
+        self.assertEqual(tracks.read_tag(reloaded, 'album'), 'Real Album')
+
     def test_multidisc_filenames_include_disc_prefix(self):
         mp3 = create_mp3(
             self.dir / 'Second Act.mp3',

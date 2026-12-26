@@ -30,6 +30,10 @@ def read_tag(audio, key: str) -> str | None:
     return str(values[0]).strip() if values and str(values[0]).strip() else None
 
 
+def is_usable_album_tag(album: str | None) -> bool:
+    return bool(album) and not is_unresolved_album(album) and safe_dirname(album) not in {'', '.', '..'}
+
+
 def _valid_album_tags(files: list[Path]) -> list[str]:
     resolved_tags: list[str] = []
     for path in files:
@@ -40,7 +44,7 @@ def _valid_album_tags(files: list[Path]) -> list[str]:
         if audio is None:
             continue
         album = read_tag(audio, 'album')
-        if album and not is_unresolved_album(album) and safe_dirname(album) not in {'', '.', '..'}:
+        if is_usable_album_tag(album):
             resolved_tags.append(album)
     return resolved_tags
 
@@ -100,8 +104,7 @@ def sync_track(path: Path, info: AlbumInfo, set_album: bool, apply: bool) -> tup
     if artist_needs_update(albumartist, info.artist):
         changes.append(Change('albumartist', albumartist, info.artist, {'albumartist': info.artist}))
 
-    album_is_missing_or_placeholder = not album or is_unresolved_album(album)
-    if not is_unresolved_album(info.album) and album_is_missing_or_placeholder:
+    if is_usable_album_tag(info.album) and not is_usable_album_tag(album):
         changes.append(Change('album', album, info.album, {'album': info.album}))
 
     if number_missing and number is not None:
