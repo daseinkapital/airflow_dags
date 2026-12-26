@@ -42,11 +42,13 @@ def ensure_scan_state_table(connection: sqlite3.Connection) -> None:
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS tv_library_scan_state (
-            relative_path TEXT PRIMARY KEY,
+            tv_root TEXT NOT NULL,
+            relative_path TEXT NOT NULL,
             file_size INTEGER NOT NULL,
             mtime REAL NOT NULL,
             checked_at TEXT NOT NULL,
-            result_json TEXT NOT NULL
+            result_json TEXT NOT NULL,
+            PRIMARY KEY (tv_root, relative_path)
         )
         """
     )
@@ -55,6 +57,7 @@ def ensure_scan_state_table(connection: sqlite3.Connection) -> None:
 
 def upsert_scan_state(
     connection: sqlite3.Connection,
+    tv_root: str,
     relative_path: str,
     file_size: int,
     mtime: float,
@@ -64,20 +67,22 @@ def upsert_scan_state(
     connection.execute(
         """
         INSERT INTO tv_library_scan_state (
+            tv_root,
             relative_path,
             file_size,
             mtime,
             checked_at,
             result_json
         )
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(relative_path) DO UPDATE SET
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tv_root, relative_path) DO UPDATE SET
             file_size = excluded.file_size,
             mtime = excluded.mtime,
             checked_at = excluded.checked_at,
             result_json = excluded.result_json
         """,
         (
+            tv_root,
             relative_path,
             file_size,
             mtime,
@@ -90,15 +95,19 @@ def upsert_scan_state(
 
 def prune_missing_state(
     connection: sqlite3.Connection,
+    tv_root: str,
     existing_relative_paths: set[str],
 ) -> int:
-    rows = connection.execute("SELECT relative_path FROM tv_library_scan_state").fetchall()
+    rows = connection.execute(
+        "SELECT relative_path FROM tv_library_scan_state WHERE tv_root = ?",
+        (tv_root,),
+    ).fetchall()
     stale = [row[0] for row in rows if row[0] not in existing_relative_paths]
     if not stale:
         return 0
     connection.executemany(
-        "DELETE FROM tv_library_scan_state WHERE relative_path = ?",
-        [(path,) for path in stale],
+        "DELETE FROM tv_library_scan_state WHERE tv_root = ? AND relative_path = ?",
+        [(tv_root, path) for path in stale],
     )
     connection.commit()
     return len(stale)
@@ -287,6 +296,7 @@ def discover_pending_tv_files(
     if not root.is_dir():
         raise NotADirectoryError(f"TV root is not a directory: {tv_root}")
 
+    tv_root_key = str(root.resolve())
     now = time.time() if current_time is None else current_time
     pending: list[Path] = []
     discovered_rel_paths: set[str] = set()
@@ -309,8 +319,8 @@ def discover_pending_tv_files(
 
         if not force_rescan:
             row = connection.execute(
-                "SELECT file_size, mtime FROM tv_library_scan_state WHERE relative_path = ?",
-                (rel_posix,),
+                "SELECT file_size, mtime FROM tv_library_scan_state WHERE tv_root = ? AND relative_path = ?",
+                (tv_root_key, rel_posix),
             ).fetchone()
             if row is not None and row[0] == stat.st_size and row[1] == stat.st_mtime:
                 skipped_unchanged += 1
@@ -338,6 +348,7 @@ def scan_tv_library(
     current_time: float | None = None,
 ) -> dict:
     root = Path(tv_root)
+    tv_root_key = str(root.resolve())
     jsonl_path = Path(log_path)
     connection = connect_scan_state(cache_db)
 
@@ -353,7 +364,7 @@ def scan_tv_library(
                 current_time=current_time,
             )
         )
-        pruned = prune_missing_state(connection, discovered_rel_paths)
+        pruned = prune_missing_state(connection, tv_root_key, discovered_rel_paths)
 
         counts = {
             "scanned": 0,
@@ -385,6 +396,7 @@ def scan_tv_library(
                     append_jsonl_record(jsonl_path, record)
                     upsert_scan_state(
                         connection,
+                        tv_root_key,
                         record["relative_path"],
                         record["file_size"],
                         record["mtime"],

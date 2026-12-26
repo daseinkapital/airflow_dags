@@ -255,3 +255,45 @@ class TvScanTests(TestCase):
             conn.close()
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0][0].endswith("S01E02.mkv"))
+
+    @patch("media_helpers.tv_scan.detect_audio_volume", return_value=(-1.2, -18.5))
+    @patch("media_helpers.tv_scan.probe_media", return_value=SAMPLE_PROBE)
+    def test_scan_state_is_isolated_per_tv_root(self, probe_mock, volume_mock):
+        other_root = self.base / "tv_other"
+        other_root.mkdir()
+        rel = "The Office (2005)/Season 01/The Office (2005) - S01E01.mkv"
+        self.create_video(rel, content=b"same", mtime=1_000.0)
+        other_ep = other_root / rel
+        other_ep.parent.mkdir(parents=True, exist_ok=True)
+        other_ep.write_bytes(b"same")
+        os.utime(other_ep, (1_000.0, 1_000.0))
+
+        first = scan_tv_library(
+            tv_root=self.tv_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            current_time=2_000.0,
+        )
+        second = scan_tv_library(
+            tv_root=other_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            current_time=2_000.0,
+        )
+        self.assertEqual(first["scanned"], 1)
+        self.assertEqual(second["scanned"], 1)
+        self.assertEqual(second["pruned"], 0)
+        self.assertEqual(second["skipped_unchanged"], 0)
+
+        # Original root's cache was not pruned by scanning other_root
+        third = scan_tv_library(
+            tv_root=self.tv_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            current_time=2_000.0,
+        )
+        self.assertEqual(third["scanned"], 0)
+        self.assertEqual(third["skipped_unchanged"], 1)
