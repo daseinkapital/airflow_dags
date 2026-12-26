@@ -268,12 +268,13 @@ class YoutubePlaylistTests(TestCase):
         )
 
         self.assertEqual(len(plans), 1)
+        self.assertEqual(len(plans[0]["playlists"]), 1)
         self.assertEqual(
-            [v["id"] for v in plans[0]["new_videos"]],
+            [v["id"] for v in plans[0]["playlists"][0]["new_videos"]],
             ["b_new000001"],
         )
         self.assertEqual(
-            plans[0]["observed_video_ids"],
+            plans[0]["playlists"][0]["observed_video_ids"],
             ["b_new000001", "a_vid000001"],
         )
         self.assertEqual(len(consumed), 3)
@@ -281,6 +282,62 @@ class YoutubePlaylistTests(TestCase):
         self.assertEqual(
             read_playlist_watermark_ids(self.output_dir, playlist_b),
             {"b_older0001", "b_old000001"},
+        )
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    @patch("media_helpers.youtube_playlist.scan_playlist_updates")
+    def test_shared_folder_playlists_grouped_into_single_plan_and_deduplicated(
+        self,
+        mock_scan,
+        popen,
+    ):
+        playlist_a = "https://www.youtube.com/playlist?list=PLsharedA"
+        playlist_b = "https://www.youtube.com/playlist?list=PLsharedB"
+        shared_video = {
+            "id": "shared00001",
+            "title": "Shared Video",
+            "url": "https://www.youtube.com/watch?v=shared00001",
+        }
+        mock_scan.side_effect = [
+            ([shared_video], ["shared00001"]),
+            ([shared_video], ["shared00001"]),
+        ]
+
+        plans = plan_playlist_downloads(
+            {
+                playlist_a: str(self.output_dir),
+                playlist_b: str(self.output_dir),
+            },
+            storage_root=self.root,
+        )
+
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(len(plans[0]["playlists"]), 2)
+
+        def fake_popen(command, **_kwargs):
+            output_arg = command[command.index("-o") + 1]
+            staging_dir = Path(output_arg).parent
+            (staging_dir / "Shared Video.mp4").write_bytes(b"shared")
+            process = MagicMock()
+            process.stdout = MagicMock()
+            process.stdout.__iter__.return_value = iter([])
+            process.wait.return_value = 0
+            return process
+
+        popen.side_effect = fake_popen
+
+        result = download_playlist_videos(plans[0], storage_root=self.root)
+
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(result["downloaded_count"], 1)
+        self.assertEqual(result["video_ids"], ["shared00001"])
+        self.assertEqual(
+            read_playlist_watermark_ids(self.output_dir, playlist_a),
+            {"shared00001"},
+        )
+        self.assertEqual(
+            read_playlist_watermark_ids(self.output_dir, playlist_b),
+            {"shared00001"},
         )
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
