@@ -43,14 +43,24 @@ def itunes_cover_url(artist: str, album: str) -> str | None:
     return None
 
 
-def cover_urls(artist: str, album: str) -> list[str]:
-    urls = []
-    if url := itunes_cover_url(artist, album):
+def cover_urls(info: AlbumInfo) -> list[str]:
+    urls: list[str] = []
+    if url := itunes_cover_url(info.artist, info.album):
         urls.append(url)
-    if release := find_release(artist, album=album):
-        urls.append(f'{COVER_ARCHIVE}/release/{release["id"]}/front-500')
-        if group_id := release.get('release-group', {}).get('id'):
-            urls.append(f'{COVER_ARCHIVE}/release-group/{group_id}/front-500')
+
+    release_id = info.release_id
+    group_id = info.release_group_id
+    if not release_id and not group_id:
+        if release := find_release(info.artist, album=info.album):
+            release_id = release.get('id')
+            group_id = (release.get('release-group') or {}).get('id')
+            info.release_id = release_id
+            info.release_group_id = group_id
+
+    if release_id:
+        urls.append(f'{COVER_ARCHIVE}/release/{release_id}/front-500')
+    if group_id:
+        urls.append(f'{COVER_ARCHIVE}/release-group/{group_id}/front-500')
     return urls
 
 
@@ -69,9 +79,42 @@ def cover_fits(path: Path) -> bool:
         return False
 
 
+def extract_embedded_cover(audio_path: Path) -> bytes | None:
+    try:
+        audio = File(audio_path)
+    except Exception:
+        return None
+    if isinstance(audio, ID3FileType):
+        if audio.tags is None:
+            return None
+        frames = audio.tags.getall('APIC')
+        if not frames:
+            return None
+        front = next((frame for frame in frames if frame.type == 3), frames[0])
+        return bytes(front.data) if front.data else None
+    if isinstance(audio, FLAC):
+        if not audio.pictures:
+            return None
+        front = next((pic for pic in audio.pictures if pic.type == 3), audio.pictures[0])
+        return bytes(front.data) if front.data else None
+    if isinstance(audio, MP4):
+        covers = audio.get('covr')
+        return bytes(covers[0]) if covers else None
+    return None
+
+
+def first_embedded_cover(files: list[Path]) -> bytes | None:
+    for path in files:
+        data = extract_embedded_cover(path)
+        if data:
+            return data
+    return None
+
+
 def ensure_cover(
     album_dir: Path,
     info: AlbumInfo,
+    files: list[Path],
     apply: bool,
     messages: list[str],
     errors: list[str],
@@ -94,7 +137,17 @@ def ensure_cover(
         except OSError:
             pass
 
-    urls = cover_urls(info.artist, info.album)
+    embedded = first_embedded_cover(files)
+    if embedded:
+        if not apply:
+            messages.append('would extract embedded cover to cover.jpg')
+            return True
+        with suppress(OSError):
+            save_as_cover(embedded, cover)
+            messages.append('cover extracted from track')
+            return True
+
+    urls = cover_urls(info)
     if not urls:
         errors.append('no cover art found')
         return False
@@ -114,14 +167,24 @@ def ensure_cover(
     return False
 
 
-def embed_cover(audio_path: Path, jpeg: bytes) -> None:
+def embed_cover(audio_path: Path, jpeg: bytes) -> bool:
     audio = File(audio_path)
     if isinstance(audio, ID3FileType):
         if audio.tags is None:
             audio.add_tags()
+        frames = audio.tags.getall('APIC')
+        if len(frames) == 1 and frames[0].type == 3 and frames[0].mime == 'image/jpeg' and frames[0].data == jpeg:
+            return False
         audio.tags.delall('APIC')
         audio.tags.add(APIC(encoding=3, mime='image/jpeg', type=3, desc='cover', data=jpeg))
     elif isinstance(audio, FLAC):
+        if (
+            len(audio.pictures) == 1
+            and audio.pictures[0].type == 3
+            and audio.pictures[0].mime == 'image/jpeg'
+            and audio.pictures[0].data == jpeg
+        ):
+            return False
         picture = Picture()
         picture.type = 3
         picture.mime = 'image/jpeg'
@@ -129,16 +192,20 @@ def embed_cover(audio_path: Path, jpeg: bytes) -> None:
         audio.clear_pictures()
         audio.add_picture(picture)
     elif isinstance(audio, MP4):
+        covers = audio.get('covr')
+        if covers and len(covers) == 1 and bytes(covers[0]) == jpeg:
+            return False
         audio['covr'] = [MP4Cover(jpeg, imageformat=MP4Cover.FORMAT_JPEG)]
     else:
         raise ValueError('embedding cover art is not supported for this format')
     audio.save()
+    return True
 
 
 def sync_cover(album_dir: Path, info: AlbumInfo, files: list[Path], apply: bool) -> tuple[list[str], list[str]]:
     messages: list[str] = []
     errors: list[str] = []
-    if not ensure_cover(album_dir, info, apply, messages, errors):
+    if not ensure_cover(album_dir, info, files, apply, messages, errors):
         return messages, errors
     if not apply:
         messages.append(f'would embed cover.jpg in {len(files)} tracks')

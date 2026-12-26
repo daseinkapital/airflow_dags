@@ -17,7 +17,7 @@ from .config import (
 )
 from .cover_art import sync_cover
 from .metadata import AlbumInfo, is_untitled, is_unresolved_album, resolve_album, safe_dirname
-from .tracks import sync_track
+from .tracks import album_from_tags, sync_track
 
 log = logging.getLogger(__name__)
 
@@ -45,15 +45,20 @@ def move_album(src: Path, dest: Path) -> tuple[Path, list[str]]:
         src.rename(dest)
         return dest, []
 
-    errors = []
-    for item in src.iterdir():
-        if (dest / item.name).exists():
-            errors.append(f'{item.name}: not moved, already exists in {dest.name}')
-        else:
-            shutil.move(item, dest / item.name)
+    items = list(src.iterdir())
+    errors = [
+        f'{item.name}: not moved, already exists in {dest.name}'
+        for item in items
+        if (dest / item.name).exists()
+    ]
+    if errors:
+        return src, errors
+
+    for item in items:
+        shutil.move(item, dest / item.name)
     with suppress(OSError):
         src.rmdir()
-    return dest, errors
+    return dest, []
 
 
 def process_album(album_dir: Path, apply: bool) -> AlbumResult | None:
@@ -68,11 +73,17 @@ def process_album(album_dir: Path, apply: bool) -> AlbumResult | None:
     resolved = False
 
     if is_unresolved_album(folder):
-        found = resolve_album(artist, folder, files)
-        if found is None:
-            errors.append('could not resolve album via MusicBrainz; album tag left alone')
+        tag_album = album_from_tags(files)
+        if tag_album:
+            info, resolved = AlbumInfo(artist, tag_album), True
         else:
-            info, resolved = found, True
+            found = resolve_album(artist, folder, files)
+            if found is None:
+                errors.append('could not resolve album via MusicBrainz; album tag left alone')
+            else:
+                info, resolved = found, True
+
+        if resolved:
             dest = album_dir.parent / safe_dirname(info.album)
             if dest != album_dir:
                 messages.append(f'{"moved" if apply else "would move"} folder to "{dest.name}"')

@@ -1,19 +1,47 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import musicbrainzngs
 
-from .config import RELEASE_INCLUDES
+from .config import MUSICBRAINZ_MIN_INTERVAL, RELEASE_INCLUDES
 
-UNTITLED_RE = re.compile(r'^untitled( album)?$')
-GENERIC_RE = re.compile(r'\b(hits|best of|compilation|collection|various artists|soundtrack|singles|live)\b')
+UNTITLED_RE = re.compile(r'^(untitled|unknown)( album)?$')
+PLACEHOLDER_ALBUMS = frozenset({
+    '',
+    'untitled',
+    'untitled album',
+    'unknown',
+    'unknown album',
+    'various artists',
+    'compilation',
+    'misc',
+    'miscellaneous',
+})
+COMPILATION_OR_LIVE_RE = re.compile(
+    r'\b(hits|best of|compilation|collection|various artists|soundtrack|singles|live)\b'
+)
+SECONDARY_TYPES_PENALIZED = frozenset({'compilation', 'live', 'soundtrack', 'remix', 'dj-mix'})
 
 log = logging.getLogger(__name__)
+_last_mb_request = 0.0
+
+
+def _mb_throttle() -> None:
+    global _last_mb_request
+    if MUSICBRAINZ_MIN_INTERVAL <= 0:
+        return
+    now = time.monotonic()
+    wait = MUSICBRAINZ_MIN_INTERVAL - (now - _last_mb_request)
+    if wait > 0:
+        time.sleep(wait)
+    _last_mb_request = time.monotonic()
 
 
 def normalize(value: str | None) -> str:
@@ -34,7 +62,7 @@ def parse_track_number(value: str | None) -> int | None:
 
 
 def track_name(path: Path) -> str:
-    return re.sub(r'^\d+\s*-\s*', '', path.stem).strip() or path.stem
+    return re.sub(r'^\d+(?:-\d+)?\s*-\s*', '', path.stem).strip() or path.stem
 
 
 def safe_dirname(name: str) -> str:
@@ -42,11 +70,20 @@ def safe_dirname(name: str) -> str:
 
 
 def is_untitled(album: str) -> bool:
-    return bool(UNTITLED_RE.match(normalize(album)))
+    key = normalize(strip_year(album))
+    return not key or bool(UNTITLED_RE.match(key))
 
 
 def is_unresolved_album(album: str) -> bool:
-    return is_untitled(album) or bool(GENERIC_RE.search(normalize(album)))
+    return normalize(strip_year(album)) in PLACEHOLDER_ALBUMS
+
+
+def is_compilation_or_live(release: dict) -> bool:
+    group = release.get('release-group') or {}
+    secondary = {normalize(item) for item in group.get('secondary-type-list', [])}
+    if secondary & SECONDARY_TYPES_PENALIZED:
+        return True
+    return bool(COMPILATION_OR_LIVE_RE.search(normalize(album_title(release))))
 
 
 def prefer(items: list[dict], keep: Callable[[dict], bool]) -> list[dict]:
@@ -57,15 +94,34 @@ def prefer(items: list[dict], keep: Callable[[dict], bool]) -> list[dict]:
 class AlbumInfo:
     artist: str
     album: str
-    tracks: list[tuple[int, str]] | None = None
+    tracks: list[tuple[int, int, str]] | None = None
+    release_id: str | None = None
+    release_group_id: str | None = None
 
-    def number_of(self, title: str) -> int | None:
+    def _ensure_tracks(self) -> list[tuple[int, int, str]]:
+        if self.tracks is None:
+            tracks, release_id, group_id = fetch_tracklist_with_ids(self.artist, self.album)
+            self.tracks = tracks
+            if release_id and not self.release_id:
+                self.release_id = release_id
+            if group_id and not self.release_group_id:
+                self.release_group_id = group_id
+        return self.tracks
+
+    @property
+    def is_multidisc(self) -> bool:
+        tracks = self.tracks or []
+        return len({disc for disc, _, _ in tracks}) > 1
+
+    def track_position(self, title: str) -> tuple[int, int] | None:
         key = title_key(title)
         if not key:
             return None
-        if self.tracks is None:
-            self.tracks = fetch_tracklist(self.artist, self.album)
-        return next((number for number, name in self.tracks if title_key(name) == key), None)
+        return next(((disc, number) for disc, number, name in self._ensure_tracks() if title_key(name) == key), None)
+
+    def number_of(self, title: str) -> int | None:
+        position = self.track_position(title)
+        return position[1] if position is not None else None
 
 
 def has_digital_media(release: dict) -> bool:
@@ -76,19 +132,38 @@ def album_title(release: dict) -> str:
     return release.get('release-group', {}).get('title') or release.get('title') or ''
 
 
-def release_tracks(release: dict) -> list[tuple[int, str]]:
-    tracks = []
-    for medium in release.get('medium-list', []):
+def release_artist_matches(release: dict, artist: str) -> bool:
+    expected = normalize(artist)
+    if not expected:
+        return True
+    for credit in release.get('artist-credit') or []:
+        if not isinstance(credit, dict):
+            continue
+        names = [
+            normalize(credit.get('name')),
+            normalize((credit.get('artist') or {}).get('name')),
+        ]
+        if any(name == expected for name in names if name):
+            return True
+    return False
+
+
+def release_tracks(release: dict) -> list[tuple[int, int, str]]:
+    tracks: list[tuple[int, int, str]] = []
+    for index, medium in enumerate(release.get('medium-list', []), start=1):
+        raw_position = str(medium.get('position', ''))
+        disc = int(raw_position) if raw_position.isdigit() else index
         for track in medium.get('track-list', []):
             title = (track.get('recording') or {}).get('title')
             number = str(track.get('number', ''))
             if title and number.isdigit():
-                tracks.append((int(number), title))
+                tracks.append((disc, int(number), title))
     return tracks
 
 
 def fetch_release(release_id: str) -> dict | None:
     try:
+        _mb_throttle()
         return musicbrainzngs.get_release_by_id(release_id, includes=RELEASE_INCLUDES)['release']
     except (musicbrainzngs.WebServiceError, KeyError):
         return None
@@ -96,13 +171,15 @@ def fetch_release(release_id: str) -> dict | None:
 
 def find_release(artist: str, *, album: str = '', track: str = '') -> dict | None:
     try:
+        _mb_throttle()
         result = musicbrainzngs.search_releases(release=album or track, artist=artist, limit=10)
     except musicbrainzngs.WebServiceError:
         return None
 
-    releases = prefer(result.get('release-list', []), has_digital_media)
-    if not is_unresolved_album(album):
-        releases = prefer(releases, lambda release: not is_unresolved_album(release.get('title', '')))
+    releases = prefer(result.get('release-list', []), lambda r: release_artist_matches(r, artist))
+    releases = prefer(releases, has_digital_media)
+    if album and not COMPILATION_OR_LIVE_RE.search(normalize(album)):
+        releases = prefer(releases, lambda release: not is_compilation_or_live(release))
 
     query = normalize(album)
     if query:
@@ -113,40 +190,46 @@ def find_release(artist: str, *, album: str = '', track: str = '') -> dict | Non
     return releases[0] if releases else None
 
 
-def fetch_tracklist(artist: str, album: str) -> list[tuple[int, str]]:
+def fetch_tracklist_with_ids(artist: str, album: str) -> tuple[list[tuple[int, int, str]], str | None, str | None]:
     if is_untitled(album):
-        return []
+        return [], None, None
     match = find_release(artist, album=album)
-    release = fetch_release(match['id']) if match else None
-    return release_tracks(release) if release else []
+    if not match:
+        return [], None, None
+    release_id = match.get('id')
+    release = fetch_release(release_id) if release_id else None
+    if not release:
+        return [], release_id, (match.get('release-group') or {}).get('id')
+    group_id = (release.get('release-group') or {}).get('id') or (match.get('release-group') or {}).get('id')
+    return release_tracks(release), release_id, group_id
 
 
-def release_from_recording(artist: str, track: str) -> dict | None:
+def fetch_tracklist(artist: str, album: str) -> list[tuple[int, int, str]]:
+    tracks, _, _ = fetch_tracklist_with_ids(artist, album)
+    return tracks
+
+
+def candidate_release_ids_for_track(artist: str, track: str) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
     try:
+        _mb_throttle()
         recordings = musicbrainzngs.search_recordings(artist=artist, recording=track, limit=25)
     except musicbrainzngs.WebServiceError:
-        return None
+        recordings = {}
 
-    key = title_key(track)
-    seen: set[str] = set()
-    best, best_rank = None, None
     for recording in recordings.get('recording-list', []):
         for candidate in recording.get('release-list', []):
             release_id = candidate.get('id')
-            if not release_id or release_id in seen:
-                continue
-            seen.add(release_id)
+            if release_id and release_id not in seen:
+                seen.add(release_id)
+                ids.append(release_id)
 
-            release = fetch_release(release_id)
-            if not release or not any(title_key(title) == key for _, title in release_tracks(release)):
-                continue
-
-            rank = (not has_digital_media(release), is_unresolved_album(album_title(release)))
-            if rank == (False, False):
-                return release
-            if best is None or rank < best_rank:
-                best, best_rank = release, rank
-    return best
+    if not ids:
+        match = find_release(artist, track=track)
+        if match and match.get('id'):
+            ids.append(match['id'])
+    return ids
 
 
 def info_from_release(release: dict, artist: str, folder: str) -> AlbumInfo | None:
@@ -159,24 +242,64 @@ def info_from_release(release: dict, artist: str, folder: str) -> AlbumInfo | No
         title = base
 
     credit = (release.get('artist-credit') or [{}])[0]
-    mb_artist = credit.get('artist', {}).get('name', artist)
-    return AlbumInfo(mb_artist, title, release_tracks(release))
+    mb_artist = credit.get('artist', {}).get('name', artist) if isinstance(credit, dict) else artist
+    return AlbumInfo(
+        artist=mb_artist,
+        album=title,
+        tracks=release_tracks(release),
+        release_id=release.get('id'),
+        release_group_id=(release.get('release-group') or {}).get('id'),
+    )
 
 
 def resolve_album(artist: str, folder: str, files: list[Path]) -> AlbumInfo | None:
-    for path in files:
-        track = track_name(path)
+    track_names = [track_name(path) for path in files]
+    folder_keys = {key for name in track_names if (key := title_key(name))}
+    if not folder_keys:
+        return None
+
+    min_overlap = 1 if len(folder_keys) == 1 else max(2, math.ceil(len(folder_keys) * 0.5))
+    seen: set[str] = set()
+    best: dict | None = None
+    best_rank: tuple | None = None
+
+    for track in track_names[:3]:
         log.info("Looking up '%s'", track)
+        for release_id in candidate_release_ids_for_track(artist, track):
+            if release_id in seen:
+                continue
+            seen.add(release_id)
 
-        release = release_from_recording(artist, track)
-        if release is None:
-            match = find_release(artist, track=track)
-            release = fetch_release(match['id']) if match else None
-        if release is None:
-            continue
+            release = fetch_release(release_id)
+            if not release:
+                continue
 
-        info = info_from_release(release, artist, folder)
-        if info and info.number_of(track) is not None:
-            log.info("Resolved to '%s'", info.album)
-            return info
-    return None
+            tracks = release_tracks(release)
+            release_keys = {title_key(name) for _, _, name in tracks}
+            overlap = len(folder_keys & release_keys)
+            if overlap < min_overlap:
+                continue
+
+            artist_match = release_artist_matches(release, artist)
+            if not artist_match:
+                continue
+
+            rank = (
+                -overlap,
+                is_compilation_or_live(release),
+                not has_digital_media(release),
+            )
+            if best is None or rank < best_rank:
+                best, best_rank = release, rank
+            if overlap == len(folder_keys) and not is_compilation_or_live(release) and has_digital_media(release):
+                info = info_from_release(release, artist, folder)
+                if info:
+                    log.info("Resolved to '%s'", info.album)
+                    return info
+
+    if best is None:
+        return None
+    info = info_from_release(best, artist, folder)
+    if info:
+        log.info("Resolved to '%s'", info.album)
+    return info

@@ -15,5 +15,6 @@ AUDIO_EXTENSIONS = {'.mp3', '.flac', '.m4a', '.mp4', '.ogg', '.opus', '.aac', '.
 COVER_NAMES = ('cover.jpg', 'cover.jpeg', 'cover.png', 'cover.webp')
 SPYTIFY = 'spytify'
 SPYTIFY_COMMENT = 'recorded with spytify'
+MUSICBRAINZ_MIN_INTERVAL = 1.0
 COVER_ARCHIVE = 'https://coverartarchive.org'
-RELEASE_INCLUDES = ['artists', 'recordings', 'artist-credits']
+RELEASE_INCLUDES = ['artists', 'recordings', 'artist-credits', 'release-groups']
