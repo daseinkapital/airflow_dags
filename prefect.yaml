@@ -1,0 +1,78 @@
+name: media-flows
+prefect-version: 3.0.0
+
+deployments:
+  - name: tv-library-structure-check
+    entrypoint: media_compliance_check.py:tv_library_structure_check
+    description: >-
+      Validate that each TV show follows
+      Show Name (Year)/Season 0X/Show Name (Year) - SXXEXX naming conventions.
+    tags:
+      - tv
+      - media
+      - compliance
+    concurrency_limit: 1
+    work_pool:
+      name: default
+
+  - name: validate-music-library
+    entrypoint: music_library_promotion.py:validate_music_library
+    description: Validate staged Spytify albums and promote clean albums to production.
+    tags:
+      - music
+      - spytify
+    work_pool:
+      name: default
+
+  - name: process-bandcamp-files
+    entrypoint: process_bandcamp_files.py:process_bandcamp_files
+    description: Sync Bandcamp purchases into staging and merge downloaded albums into the music library.
+    tags:
+      - music
+      - bandcamp
+    schedules:
+      - cron: "0 * * * *"
+        timezone: UTC
+    work_pool:
+      name: default
+
+  - name: scan-tv-library
+    entrypoint: scan_tv_library.py:scan_tv_library
+    description: >-
+      Scan TV library files for chapters, duration, max volume, subtitles,
+      languages, and naming compliance, logging structured JSONL results.
+    tags:
+      - media
+      - tv
+      - ffmpeg
+    concurrency_limit: 1
+    work_pool:
+      name: default
+
+  - name: sync-youtube-playlists
+    entrypoint: sync_youtube_playlists.py:sync_youtube_playlists
+    description: >-
+      Incrementally check configured YouTube playlists against server folders
+      and download newly added videos as MP4 via yt-dlp.
+    tags:
+      - media
+      - youtube
+      - yt-dlp
+    concurrency_limit: 1
+    schedules:
+      - cron: "0 0 * * *"
+        timezone: UTC
+    work_pool:
+      name: default
+
+  - name: tv-chapters-check
+    entrypoint: tv_chapters_check.py:tv_chapters_check
+    description: >-
+      Scan staged TV media, skip unstable files,
+      check chapter metadata with ffprobe, and cache results in SQLite.
+    tags:
+      - media
+      - tv
+      - chapters
+    work_pool:
+      name: default

@@ -1,24 +1,31 @@
-# Airflow DAGs
+# Media Prefect Flows
 
-Documentation for the self-hosted Airflow DAGs in this repository. Additional DAGs will be added here as they are documented.
+Documentation for the self-hosted Prefect 3 flows in this repository. Additional flows will be added here as they are documented.
 
 ## Shared Configuration
 
 All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), resolved in order from:
 
 1. `STORAGE_ROOT` environment variable
-2. `AIRFLOW_VAR_STORAGE_ROOT` environment variable
-3. Default: `/opt/airflow/data/desktop/external`
+2. `PREFECT_STORAGE_ROOT` environment variable
+3. Default: `/opt/prefect/data/desktop/external`
+
+Deployments, schedules, tags, and concurrency limits for all flows are declared in `prefect.yaml`:
+
+```bash
+prefect deploy --all
+```
 
 ---
 
-## Music Library DAGs
+## Music Library Flows
 
 ### Spytify Music Library Promotion (`validate_music_library`)
 
-- **DAG file:** `music_library_promotion.py`
+- **Flow file:** `music_library_promotion.py`
+- **Deployment:** `validate-music-library` (`prefect.yaml`)
 - **Package:** `music_library/` (`config.py`, `pipeline.py`, `metadata.py`, `tracks.py`, `cover_art.py`, `promotion.py`)
-- **Schedule:** Manual (`schedule=None`)
+- **Schedule:** Manual
 - **Tags:** `music`, `spytify`
 - **Default paths:**
   - Staging: `<STORAGE_ROOT>/staging/music/spytify`
@@ -55,23 +62,24 @@ All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), re
    - Promotes only albums with zero validation errors; failed albums remain in staging.
    - Rejects paths escaping the configured roots and refuses symlinks.
    - Merges each clean album tree into `<prod>/<artist>/<album>/` using atomic copy-and-replace per file (overwriting conflicting files while preserving production-only files), then removes moved source files and empty staging directories.
-   - Raises `RuntimeError` after promoting clean albums if any validation or promotion errors occurred so the DAG run alerts on failures.
+   - Raises `RuntimeError` after promoting clean albums if any validation or promotion errors occurred so the flow run alerts on failures.
 
 ---
 
 ### Bandcamp Processing (`process_bandcamp_files`)
 
-- **DAG file:** `process_bandcamp_files.py`
+- **Flow file:** `process_bandcamp_files.py`
+- **Deployment:** `process-bandcamp-files` (`prefect.yaml`)
 - **Helpers:** `media_helpers/bandcamp.py`, `media_helpers/config.py`
-- **Schedule:** Hourly (`@hourly`)
+- **Schedule:** Hourly (`0 * * * *` UTC)
 - **Paths:**
-  - Cookie file: `/opt/airflow/config/bc-cookie.txt`
+  - Cookie file: `BANDCAMP_COOKIE_PATH` env var (default `/opt/prefect/config/bc-cookie.txt`)
   - Staging: `<STORAGE_ROOT>/staging/music/bandcamp`
   - Destination: `<STORAGE_ROOT>/music`
 
 #### Task Flow
 
-`sync_bandcamp_downloads` -> `list_album_dirs` -> `move_album.expand(...)`
+`sync_bandcamp_downloads` -> `list_album_dirs` -> `move_album.map(...)`
 
 1. **`sync_bandcamp_downloads` (`media_helpers.bandcamp.run_bandcamp_sync`)**
    - Ensures staging and destination directories exist and verifies the Bandcamp cookie file is present.
@@ -85,13 +93,14 @@ All media paths are derived from `STORAGE_ROOT` (`shared_utility/config.py`), re
 
 ---
 
-## TV Library DAGs
+## TV Library Flows
 
 ### TV Library Scan (`scan_tv_library`)
 
-- **DAG file:** `scan_tv_library.py`
+- **Flow file:** `scan_tv_library.py`
+- **Deployment:** `scan-tv-library` (`prefect.yaml`)
 - **Helpers:** `media_helpers/tv_scan.py`, `media_helpers/ffprobe.py`, `media_helpers/tv_structure.py`, `media_helpers/config.py`
-- **Schedule:** Manual (`schedule=None`)
+- **Schedule:** Manual
 - **Tags:** `media`, `tv`, `ffmpeg`
 - **Default paths:**
   - TV root: `<STORAGE_ROOT>/tv`
@@ -117,24 +126,25 @@ Skips files modified within 60 seconds (write-stability window) and files whose 
 
 ---
 
-## YouTube DAGs
+## YouTube Flows
 
 ### YouTube Playlist Sync (`sync_youtube_playlists`)
 
-- **DAG file:** `sync_youtube_playlists.py`
+- **Flow file:** `sync_youtube_playlists.py`
+- **Deployment:** `sync-youtube-playlists` (`prefect.yaml`)
 - **Helpers:** `media_helpers/youtube_playlist.py`, `media_helpers/config.py`
-- **Schedule:** Daily (`@daily`)
+- **Schedule:** Daily (`0 0 * * *` UTC)
 - **Tags:** `media`, `youtube`, `yt-dlp`
 - **Default mappings (`YOUTUBE_PLAYLIST_MAPPINGS` in `media_helpers/config.py`):**
   - `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `music_videos` (`<STORAGE_ROOT>/music_videos`)
-  - Add more playlists by adding `"playlist_url": "folder"` entries to `YOUTUBE_PLAYLIST_MAPPINGS` or via the `playlists` DAG param.
+  - Add more playlists by adding `"playlist_url": "folder"` entries to `YOUTUBE_PLAYLIST_MAPPINGS` or via the `playlists` flow parameter.
 - **Parameters:**
-  - `playlists` (`object`): Mapping of `playlist_url -> folder`. Folder paths must stay within `STORAGE_ROOT` (relative paths resolve beneath `STORAGE_ROOT`).
+  - `playlists` (`object`, optional): Mapping of `playlist_url -> folder` (defaults to `YOUTUBE_PLAYLIST_MAPPINGS`). Folder paths must stay within `STORAGE_ROOT` (relative paths resolve beneath `STORAGE_ROOT`).
   - `dry_run` (`boolean`, default `False`): Check playlists for new videos without updating archives or downloading.
 
 #### Task Flow
 
-`check_playlists` -> `download_playlist.expand(...)`
+`check_playlists` -> `download_playlist.map(...)`
 
 1. **`check_playlists` (`media_helpers.youtube_playlist.plan_playlist_downloads`)**
    - Reads `<output_dir>/.yt-dlp-archive.txt` and scans existing video files for legacy trailing `[VIDEO_ID]` markers, seeding any discovered disk IDs into the archive so future downloads can omit the video ID from filenames.
