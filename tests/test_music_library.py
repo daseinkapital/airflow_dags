@@ -304,6 +304,25 @@ class TrackSyncTests(TestCase):
         reloaded = tracks.File(mp3, easy=True)
         self.assertEqual(tracks.read_tag(reloaded, 'album'), 'Real Album')
 
+    def test_sync_track_preserves_valid_album_tag_even_when_set_album_true(self):
+        mp3 = create_mp3(
+            self.dir / '01 - Track One.mp3',
+            tags={
+                'artist': 'Band',
+                'albumartist': 'Band',
+                'album': 'Existing Valid Album',
+                'tracknumber': '1',
+                'title': 'Track One',
+            },
+        )
+        info = metadata.AlbumInfo('Band', 'Different Resolved Album')
+
+        _, errors = tracks.sync_track(mp3, info, set_album=True, apply=True)
+
+        self.assertEqual(errors, [])
+        reloaded = tracks.File(mp3, easy=True)
+        self.assertEqual(tracks.read_tag(reloaded, 'album'), 'Existing Valid Album')
+
     def test_multidisc_filenames_include_disc_prefix(self):
         mp3 = create_mp3(
             self.dir / 'Second Act.mp3',
@@ -464,6 +483,28 @@ class PipelineAndPromotionTests(TestCase):
         self.assertEqual(result.album_dir, album)
         self.assertTrue((album / '01 - Song.mp3').is_file())
         self.assertFalse((self.stage / 'Artist' / '01 - Song.mp3').exists())
+
+    @patch('music_library.pipeline.sync_cover', return_value=([], []))
+    @patch('music_library.pipeline.resolve_album')
+    def test_conflicting_album_tags_in_unresolved_folder_are_not_overwritten(self, resolve_album, _sync_cover):
+        album = self.stage / 'Artist' / 'Unknown'
+        album.mkdir(parents=True)
+        t1 = create_mp3(
+            album / '01 - First.mp3',
+            tags={'artist': 'Artist', 'albumartist': 'Artist', 'album': 'Album A', 'title': 'First', 'tracknumber': '1'},
+        )
+        t2 = create_mp3(
+            album / '02 - Second.mp3',
+            tags={'artist': 'Artist', 'albumartist': 'Artist', 'album': 'Album B', 'title': 'Second', 'tracknumber': '2'},
+        )
+
+        result = pipeline.process_album(album, apply=True)
+
+        self.assertIsNotNone(result)
+        self.assertFalse(result.clean)
+        resolve_album.assert_not_called()
+        self.assertEqual(tracks.read_tag(tracks.File(t1, easy=True), 'album'), 'Album A')
+        self.assertEqual(tracks.read_tag(tracks.File(t2, easy=True), 'album'), 'Album B')
 
     @patch('music_library.pipeline.validate_library')
     @patch('music_library.pipeline.musicbrainzngs.set_useragent')

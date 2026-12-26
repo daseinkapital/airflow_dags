@@ -17,7 +17,7 @@ from .config import (
 )
 from .cover_art import sync_cover
 from .metadata import AlbumInfo, is_untitled, is_unresolved_album, resolve_album, safe_dirname
-from .tracks import album_from_tags, sync_track
+from .tracks import album_from_tags, has_conflicting_album_tags, sync_track
 
 log = logging.getLogger(__name__)
 
@@ -73,15 +73,18 @@ def process_album(album_dir: Path, apply: bool) -> AlbumResult | None:
     resolved = False
 
     if is_unresolved_album(folder):
-        tag_album = album_from_tags(files)
-        if tag_album:
-            info, resolved = AlbumInfo(artist, tag_album), True
+        if has_conflicting_album_tags(files):
+            errors.append('conflicting album tags in unresolved folder; album left alone')
         else:
-            found = resolve_album(artist, folder, files)
-            if found is None:
-                errors.append('could not resolve album via MusicBrainz; album tag left alone')
+            tag_album = album_from_tags(files)
+            if tag_album:
+                info, resolved = AlbumInfo(artist, tag_album), True
             else:
-                info, resolved = found, True
+                found = resolve_album(artist, folder, files)
+                if found is None:
+                    errors.append('could not resolve album via MusicBrainz; album tag left alone')
+                else:
+                    info, resolved = found, True
 
         if resolved:
             dirname = safe_dirname(info.album)
