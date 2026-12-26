@@ -226,6 +226,36 @@ class MetadataResolutionTests(TestCase):
         info = metadata.resolve_album('The Band', 'Untitled', files)
         self.assertIsNone(info)
 
+    @patch('music_library.metadata._mb_throttle')
+    @patch('music_library.metadata.musicbrainzngs.search_releases')
+    def test_find_release_preserves_exact_compilation_match_without_keyword(self, search_releases, _throttle):
+        search_releases.return_value = {
+            'release-list': [
+                {
+                    'id': 'rel-studio',
+                    'title': 'The Queen Is Dead',
+                    'artist-credit': [{'artist': {'name': 'The Smiths'}}],
+                    'release-group': {'id': 'rg-studio', 'title': 'The Queen Is Dead'},
+                    'medium-list': [{'format': 'Digital Media'}],
+                },
+                {
+                    'id': 'rel-comp',
+                    'title': 'Hatful of Hollow',
+                    'artist-credit': [{'artist': {'name': 'The Smiths'}}],
+                    'release-group': {
+                        'id': 'rg-comp',
+                        'title': 'Hatful of Hollow',
+                        'secondary-type-list': ['Compilation'],
+                    },
+                    'medium-list': [{'format': 'Digital Media'}],
+                },
+            ]
+        }
+
+        match = metadata.find_release('The Smiths', album='Hatful of Hollow')
+        self.assertIsNotNone(match)
+        self.assertEqual(match['id'], 'rel-comp')
+
 
 class TrackSyncTests(TestCase):
     def setUp(self):
