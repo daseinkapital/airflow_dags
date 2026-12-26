@@ -1,6 +1,11 @@
 name: media-flows
 prefect-version: 3.0.0
 
+pull:
+  - prefect.deployments.steps.git_clone:
+      repository: https://github.com/daseinkapital/airflow_dags.git
+      branch: main
+
 deployments:
   - name: tv-library-structure-check
     entrypoint: media_compliance_check.py:tv_library_structure_check

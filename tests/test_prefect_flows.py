@@ -45,6 +45,7 @@ class PrefectMigrationStaticTests(TestCase):
 
     def test_prefect_yaml_declares_all_six_flow_entrypoints(self):
         content = (REPO_ROOT / "prefect.yaml").read_text(encoding="utf-8")
+        self.assertIn("prefect.deployments.steps.git_clone:", content)
         for filename, flow_name in FLOW_ENTRYPOINTS.items():
             entrypoint = f"entrypoint: {filename}:{flow_name}"
             with self.subTest(entrypoint=entrypoint):
