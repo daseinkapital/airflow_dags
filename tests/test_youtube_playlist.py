@@ -519,10 +519,79 @@ class YoutubePlaylistTests(TestCase):
             ],
         }
 
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(RuntimeError, "disk full"):
             download_playlist_videos(plan, storage_root=self.root)
 
         self.assertFalse(self.archive_path.exists())
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_download_failure_in_one_playlist_does_not_block_sibling_playlist(
+        self,
+        popen,
+    ):
+        playlist_a = "https://www.youtube.com/playlist?list=PLfailA"
+        playlist_b = "https://www.youtube.com/playlist?list=PLokB"
+
+        def fake_popen(command, **_kwargs):
+            url = command[-1]
+            output_arg = command[command.index("-o") + 1]
+            staging_dir = Path(output_arg).parent
+            process = MagicMock()
+            process.stdout = MagicMock()
+            process.stdout.__iter__.return_value = iter([])
+            if url.endswith("fail0000001"):
+                process.wait.return_value = 1
+            else:
+                (staging_dir / "Good Video.mp4").write_bytes(b"ok")
+                process.wait.return_value = 0
+            return process
+
+        popen.side_effect = fake_popen
+
+        plan = {
+            "name": "music_videos",
+            "output_dir": str(self.output_dir),
+            "playlists": [
+                {
+                    "playlist_url": playlist_a,
+                    "observed_video_ids": ["fail0000001"],
+                    "new_videos": [
+                        {
+                            "id": "fail0000001",
+                            "title": "Bad Video",
+                            "url": "https://www.youtube.com/watch?v=fail0000001",
+                        }
+                    ],
+                },
+                {
+                    "playlist_url": playlist_b,
+                    "observed_video_ids": ["good0000001"],
+                    "new_videos": [
+                        {
+                            "id": "good0000001",
+                            "title": "Good Video",
+                            "url": "https://www.youtube.com/watch?v=good0000001",
+                        }
+                    ],
+                },
+            ],
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "1 error"):
+            download_playlist_videos(plan, storage_root=self.root)
+
+        self.assertEqual(
+            (self.output_dir / "Good Video.mp4").read_bytes(),
+            b"ok",
+        )
+        self.assertEqual(
+            read_playlist_watermark_ids(self.output_dir, playlist_a),
+            set(),
+        )
+        self.assertEqual(
+            read_playlist_watermark_ids(self.output_dir, playlist_b),
+            {"good0000001"},
+        )
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
     def test_download_playlist_videos_disambiguates_same_title_collisions(

@@ -463,78 +463,95 @@ def download_playlist_videos(
     print(f"[{name}] Downloading new video(s) to {output_dir}")
     archived_ids = read_archive_ids(archive_path)
     downloaded_ids: list[str] = []
+    errors: list[str] = []
     for entry in playlist_entries:
+        entry_failed = False
         for video in entry.get("new_videos") or []:
             video_id = video["id"]
             if video_id in archived_ids:
                 continue
-            video_url = validate_youtube_url(video["url"])
-            with tempfile.TemporaryDirectory(
-                prefix=".ytdlp-",
-                dir=output_dir,
-            ) as temp_dir_name:
-                staging_dir = Path(temp_dir_name)
-                command = [
-                    ytdlp_bin,
-                    "-f",
-                    YOUTUBE_DEFAULT_FORMAT,
-                    "--merge-output-format",
-                    "mp4",
-                    "--remux-video",
-                    "mp4",
-                    "--no-playlist",
-                    "-o",
-                    str(staging_dir / YOUTUBE_OUTPUT_TEMPLATE),
-                    "--",
-                    video_url,
-                ]
-                try:
-                    process = subprocess.Popen(
-                        command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        bufsize=1,
-                    )
-                except FileNotFoundError as exc:
-                    raise FileNotFoundError(
-                        f"yt-dlp executable not found: {ytdlp_bin}"
-                    ) from exc
+            try:
+                video_url = validate_youtube_url(video["url"])
+                with tempfile.TemporaryDirectory(
+                    prefix=".ytdlp-",
+                    dir=output_dir,
+                ) as temp_dir_name:
+                    staging_dir = Path(temp_dir_name)
+                    command = [
+                        ytdlp_bin,
+                        "-f",
+                        YOUTUBE_DEFAULT_FORMAT,
+                        "--merge-output-format",
+                        "mp4",
+                        "--remux-video",
+                        "mp4",
+                        "--no-playlist",
+                        "-o",
+                        str(staging_dir / YOUTUBE_OUTPUT_TEMPLATE),
+                        "--",
+                        video_url,
+                    ]
+                    try:
+                        process = subprocess.Popen(
+                            command,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            bufsize=1,
+                        )
+                    except FileNotFoundError as exc:
+                        raise FileNotFoundError(
+                            f"yt-dlp executable not found: {ytdlp_bin}"
+                        ) from exc
 
-                if process.stdout is not None:
-                    for line in process.stdout:
-                        print(line, end="")
-                    process.stdout.close()
+                    if process.stdout is not None:
+                        for line in process.stdout:
+                            print(line, end="")
+                        process.stdout.close()
 
-                return_code = process.wait()
-                if return_code != 0:
-                    raise RuntimeError(
-                        f"yt-dlp download failed for {name} with exit code {return_code}"
-                    )
+                    return_code = process.wait()
+                    if return_code != 0:
+                        raise RuntimeError(
+                            f"yt-dlp download failed for {name} with exit code {return_code}"
+                        )
 
-                staged_files = [
-                    path for path in sorted(staging_dir.iterdir()) if path.is_file()
-                ]
-                if not staged_files:
-                    raise RuntimeError(
-                        f"yt-dlp produced no output file for {name} ({video_id})"
-                    )
+                    staged_files = [
+                        path for path in sorted(staging_dir.iterdir()) if path.is_file()
+                    ]
+                    if not staged_files:
+                        raise RuntimeError(
+                            f"yt-dlp produced no output file for {name} ({video_id})"
+                        )
 
-                for downloaded_file in staged_files:
-                    destination = _unique_destination_path(
-                        output_dir,
-                        downloaded_file.name,
-                    )
-                    shutil.move(str(downloaded_file), str(destination))
+                    for downloaded_file in staged_files:
+                        destination = _unique_destination_path(
+                            output_dir,
+                            downloaded_file.name,
+                        )
+                        shutil.move(str(downloaded_file), str(destination))
 
-            _append_archive_ids(archive_path, [video_id])
-            archived_ids.add(video_id)
-            downloaded_ids.append(video_id)
+                _append_archive_ids(archive_path, [video_id])
+                archived_ids.add(video_id)
+                downloaded_ids.append(video_id)
+            except FileNotFoundError:
+                raise
+            except (OSError, RuntimeError, ValueError) as exc:
+                entry_failed = True
+                message = f"{video_id}: {exc}"
+                print(f"[{name}] Download error for {message}")
+                errors.append(message)
 
-        playlist_url = str(entry.get("playlist_url") or "").strip()
-        observed_ids = list(entry.get("observed_video_ids") or [])
-        if playlist_url and observed_ids:
-            append_playlist_watermark_ids(output_dir, playlist_url, observed_ids)
+        if not entry_failed:
+            playlist_url = str(entry.get("playlist_url") or "").strip()
+            observed_ids = list(entry.get("observed_video_ids") or [])
+            if playlist_url and observed_ids:
+                append_playlist_watermark_ids(output_dir, playlist_url, observed_ids)
+
+    if errors:
+        raise RuntimeError(
+            f"yt-dlp download failed for {name} ({len(errors)} error(s)): "
+            + "; ".join(errors)
+        )
 
     return {
         "name": name,
