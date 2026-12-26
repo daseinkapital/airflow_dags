@@ -99,6 +99,8 @@ class TvScanTests(TestCase):
 
         self.assertEqual(max_db, -1.2)
         self.assertEqual(mean_db, -18.5)
+        cmd = run.call_args[0][0]
+        self.assertIn("-xerror", cmd)
 
     @patch("media_helpers.tv_scan.shutil.which", return_value=None)
     def test_detect_audio_volume_raises_when_ffmpeg_missing(self, which):

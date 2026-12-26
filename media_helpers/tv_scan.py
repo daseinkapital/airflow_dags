@@ -183,6 +183,7 @@ def detect_audio_volume(file_path: Path) -> tuple[float | None, float | None]:
     result = subprocess.run(
         [
             executable,
+            "-xerror",
             "-hide_banner",
             "-nostats",
             "-vn",
