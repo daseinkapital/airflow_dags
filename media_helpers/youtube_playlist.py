@@ -49,10 +49,14 @@ def resolve_output_dir(
     *,
     storage_root: Path = STORAGE_ROOT,
 ) -> Path:
+    root = storage_root.resolve()
     path = Path(output_dir)
-    if path.is_absolute():
-        return path
-    return storage_root / path
+    candidate = path.resolve() if path.is_absolute() else (root / path).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError(
+            f"Output directory must stay within STORAGE_ROOT ({root}): {output_dir!r}"
+        )
+    return candidate
 
 
 def extract_video_id_from_filename(filename: str) -> str | None:
@@ -295,11 +299,12 @@ def plan_playlist_downloads(
 def download_playlist_videos(
     plan: dict[str, Any],
     *,
+    storage_root: Path = STORAGE_ROOT,
     ytdlp_bin: str = "yt-dlp",
 ) -> dict[str, Any]:
     name = str(plan.get("name") or "")
-    output_dir = Path(plan["output_dir"])
-    archive_path = Path(plan["archive_path"])
+    output_dir = resolve_output_dir(plan["output_dir"], storage_root=storage_root)
+    archive_path = output_dir / YOUTUBE_ARCHIVE_FILENAME
     new_videos: list[dict[str, str]] = list(plan.get("new_videos") or [])
 
     if not new_videos:

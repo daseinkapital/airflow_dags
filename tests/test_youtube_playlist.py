@@ -226,15 +226,28 @@ class YoutubePlaylistTests(TestCase):
         plans = plan_playlist_downloads(
             {"https://www.youtube.com/playlist?list=PL1": str(self.output_dir)},
             dry_run=True,
+            storage_root=self.root,
         )
 
         self.assertEqual(plans, [])
 
     def test_plan_playlist_downloads_rejects_empty_url_or_folder(self):
         with self.assertRaises(ValueError):
-            plan_playlist_downloads({"": "music_videos"})
+            plan_playlist_downloads({"": "music_videos"}, storage_root=self.root)
         with self.assertRaises(ValueError):
-            plan_playlist_downloads({"https://www.youtube.com/playlist?list=PL1": ""})
+            plan_playlist_downloads(
+                {"https://www.youtube.com/playlist?list=PL1": ""},
+                storage_root=self.root,
+            )
+
+    def test_plan_playlist_downloads_rejects_folders_outside_storage_root(self):
+        for bad_folder in ("../outside", "/etc/cron.d"):
+            with self.subTest(bad_folder=bad_folder):
+                with self.assertRaises(ValueError):
+                    plan_playlist_downloads(
+                        {"https://www.youtube.com/playlist?list=PL1": bad_folder},
+                        storage_root=self.root,
+                    )
 
     def test_find_new_playlist_videos_rejects_options_and_non_youtube_hosts(self):
         for bad_url in (
@@ -273,7 +286,7 @@ class YoutubePlaylistTests(TestCase):
             ],
         }
 
-        result = download_playlist_videos(plan)
+        result = download_playlist_videos(plan, storage_root=self.root)
 
         self.assertEqual(result["downloaded_count"], 1)
         self.assertEqual(result["video_ids"], ["new00000001"])
@@ -313,4 +326,4 @@ class YoutubePlaylistTests(TestCase):
         }
 
         with self.assertRaisesRegex(RuntimeError, "exit code 2"):
-            download_playlist_videos(plan)
+            download_playlist_videos(plan, storage_root=self.root)

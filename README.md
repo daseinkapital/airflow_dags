@@ -129,7 +129,7 @@ Skips files modified within 60 seconds (write-stability window) and files whose 
   - `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `music_videos` (`<STORAGE_ROOT>/music_videos`)
   - Add more playlists by adding `"playlist_url": "folder"` entries to `YOUTUBE_PLAYLIST_MAPPINGS` or via the `playlists` DAG param.
 - **Parameters:**
-  - `playlists` (`object`): Mapping of `playlist_url -> folder`. Relative folder paths resolve under `STORAGE_ROOT`; absolute paths are used as-is.
+  - `playlists` (`object`): Mapping of `playlist_url -> folder`. Folder paths must stay within `STORAGE_ROOT` (relative paths resolve beneath `STORAGE_ROOT`).
   - `dry_run` (`boolean`, default `False`): Check playlists for new videos without updating archives or downloading.
 
 #### Task Flow
