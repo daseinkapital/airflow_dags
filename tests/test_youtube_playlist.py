@@ -236,6 +236,18 @@ class YoutubePlaylistTests(TestCase):
         with self.assertRaises(ValueError):
             plan_playlist_downloads({"https://www.youtube.com/playlist?list=PL1": ""})
 
+    def test_find_new_playlist_videos_rejects_options_and_non_youtube_hosts(self):
+        for bad_url in (
+            "--exec=touch /tmp/pwned",
+            "-f best",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.example/playlist?list=PL1",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ValueError):
+                    find_new_playlist_videos(bad_url, set())
+
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
     def test_download_playlist_videos_uses_mp4_archive_and_clean_filename(
         self,

@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from media_helpers.config import (
     TV_SCAN_VIDEO_SUFFIXES,
@@ -19,6 +20,28 @@ from shared_utility.config import STORAGE_ROOT
 YOUTUBE_VIDEO_SUFFIXES = TV_SCAN_VIDEO_SUFFIXES | frozenset({".flv"})
 YOUTUBE_ID_IN_STEM_RE = re.compile(r"\[([A-Za-z0-9_-]{11})\]\s*$")
 UNAVAILABLE_TITLES = frozenset({"[Private video]", "[Deleted video]"})
+ALLOWED_YOUTUBE_HOSTS = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+    }
+)
+
+
+def validate_youtube_url(url: str) -> str:
+    cleaned = str(url or "").strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise ValueError(f"Invalid YouTube URL: {url!r}")
+    parsed = urlparse(cleaned)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or hostname not in ALLOWED_YOUTUBE_HOSTS:
+        raise ValueError(
+            f"Playlist URL must use http(s) on a YouTube host: {url!r}"
+        )
+    return cleaned
 
 
 def resolve_output_dir(
@@ -106,8 +129,11 @@ def sync_archive_from_folder(
 def _normalize_video_url(entry: dict[str, Any], video_id: str) -> str:
     for key in ("webpage_url", "url"):
         value = entry.get(key)
-        if isinstance(value, str) and value.startswith(("http://", "https://")):
-            return value
+        if isinstance(value, str):
+            try:
+                return validate_youtube_url(value)
+            except ValueError:
+                continue
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
@@ -117,13 +143,15 @@ def find_new_playlist_videos(
     *,
     ytdlp_bin: str = "yt-dlp",
 ) -> list[dict[str, str]]:
+    validated_url = validate_youtube_url(playlist_url)
     command = [
         ytdlp_bin,
         "--flat-playlist",
         "--dump-json",
         "--playlist-reverse",
         "--no-warnings",
-        playlist_url,
+        "--",
+        validated_url,
     ]
     try:
         process = subprocess.Popen(
@@ -218,9 +246,9 @@ def plan_playlist_downloads(
     plans: list[dict[str, Any]] = []
 
     for raw_url, raw_output_dir in playlists.items():
-        playlist_url = str(raw_url or "").strip()
+        playlist_url = validate_youtube_url(raw_url)
         output_dir_value = str(raw_output_dir or "").strip()
-        if not playlist_url or not output_dir_value:
+        if not output_dir_value:
             raise ValueError(
                 f"Each playlist mapping must have a non-empty playlist URL and folder: {raw_url!r} -> {raw_output_dir!r}"
             )
