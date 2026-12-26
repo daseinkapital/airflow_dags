@@ -351,3 +351,43 @@ class TvScanTests(TestCase):
         finally:
             conn.close()
         self.assertEqual(len(rows), 1)
+
+    @patch("media_helpers.tv_scan.detect_audio_volume", return_value=(-1.2, -18.5))
+    @patch("media_helpers.tv_scan.probe_media")
+    def test_failed_force_rescan_evicts_cached_entry_for_next_retry(self, probe_mock, volume_mock):
+        probe_mock.return_value = SAMPLE_PROBE
+        self.create_video("The Office (2005)/Season 01/The Office (2005) - S01E01.mkv", mtime=1_000.0)
+
+        scan_tv_library(
+            tv_root=self.tv_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            current_time=2_000.0,
+        )
+
+        # Force rescan fails on unchanged file -> must evict cached success
+        probe_mock.side_effect = RuntimeError("transient read error")
+        with self.assertRaisesRegex(RuntimeError, "1 file error"):
+            scan_tv_library(
+                tv_root=self.tv_root,
+                log_path=self.log_path,
+                cache_db=self.cache_db,
+                stability_seconds=60,
+                force_rescan=True,
+                current_time=2_100.0,
+            )
+
+        # Next regular scan must retry the file rather than skipping it
+        probe_mock.side_effect = None
+        probe_mock.return_value = SAMPLE_PROBE
+        retry = scan_tv_library(
+            tv_root=self.tv_root,
+            log_path=self.log_path,
+            cache_db=self.cache_db,
+            stability_seconds=60,
+            force_rescan=False,
+            current_time=2_200.0,
+        )
+        self.assertEqual(retry["scanned"], 1)
+        self.assertEqual(retry["skipped_unchanged"], 0)

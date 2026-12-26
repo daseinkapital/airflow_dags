@@ -94,6 +94,18 @@ def upsert_scan_state(
     connection.commit()
 
 
+def delete_scan_state(
+    connection: sqlite3.Connection,
+    tv_root: str,
+    relative_path: str,
+) -> None:
+    connection.execute(
+        "DELETE FROM tv_library_scan_state WHERE tv_root = ? AND relative_path = ?",
+        (tv_root, relative_path),
+    )
+    connection.commit()
+
+
 def prune_missing_state(
     connection: sqlite3.Connection,
     tv_root: str,
@@ -401,6 +413,7 @@ def scan_tv_library(
                     except Exception as exc:
                         counts["error"] += 1
                         error_record = _build_error_record(file_path, root, str(exc))
+                        delete_scan_state(connection, tv_root_key, error_record["relative_path"])
                         append_jsonl_record(jsonl_path, error_record)
                         log.error(json.dumps(error_record, sort_keys=True))
                         continue
