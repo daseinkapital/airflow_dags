@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from shared_utility.config import STORAGE_ROOT
@@ -6,7 +7,9 @@ from shared_utility.config import STORAGE_ROOT
 TV_ROOT = STORAGE_ROOT / "tv"
 BANDCAMP_STAGING_DIR = STORAGE_ROOT / "staging" / "music" / "bandcamp"
 MUSIC_DIR = STORAGE_ROOT / "music"
-BANDCAMP_COOKIE_PATH = Path("/opt/airflow/config/bc-cookie.txt")
+BANDCAMP_COOKIE_PATH = Path(
+    os.getenv("BANDCAMP_COOKIE_PATH") or "/opt/prefect/config/bc-cookie.txt"
+)
 CHAPTER_STAGING_DIR = STORAGE_ROOT / "staging"
 CHAPTER_CACHE_DB = STORAGE_ROOT / "media_cache.db"
 TV_SCAN_CACHE_DB = CHAPTER_CACHE_DB

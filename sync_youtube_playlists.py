@@ -1,6 +1,6 @@
 """
-DAG: sync_youtube_playlists
-===========================
+Flow: sync_youtube_playlists
+============================
 Daily incremental sync of configured YouTube playlists to server directories.
 Seeds a per-folder yt-dlp download archive from existing `[video_id]` filenames
 so newly downloaded MP4 files omit the YouTube video ID, walks each playlist in
@@ -10,9 +10,7 @@ skips downloading when no new videos are found.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
-from airflow.sdk import Param, dag, task
+from prefect import flow, task
 
 from media_helpers.config import YOUTUBE_PLAYLIST_MAPPINGS
 from media_helpers.youtube_playlist import (
@@ -21,58 +19,42 @@ from media_helpers.youtube_playlist import (
 )
 
 
-@dag(
-    dag_id="sync_youtube_playlists",
+@task(name="check_playlists", retries=1, retry_delay_seconds=300)
+def check_playlists(
+    playlists: dict[str, str],
+    dry_run: bool,
+) -> list[dict]:
+    return plan_playlist_downloads(
+        playlists=playlists,
+        dry_run=dry_run,
+    )
+
+
+@task(name="download_playlist", retries=1, retry_delay_seconds=300)
+def download_playlist(plan: dict) -> dict:
+    return download_playlist_videos(plan)
+
+
+@flow(
+    name="sync_youtube_playlists",
     description=(
         "Incrementally check configured YouTube playlists against server folders "
         "and download newly added videos as MP4 via yt-dlp."
     ),
-    schedule="@daily",
-    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
-    catchup=False,
-    max_active_runs=1,
-    default_args={
-        "retries": 1,
-        "retry_delay": timedelta(minutes=5),
-    },
-    params={
-        "playlists": Param(
-            YOUTUBE_PLAYLIST_MAPPINGS,
-            type="object",
-            description=(
-                "Mapping of YouTube playlist URL -> target folder. "
-                "Relative folders are resolved beneath STORAGE_ROOT."
-            ),
-        ),
-        "dry_run": Param(
-            False,
-            type="boolean",
-            description="Check playlists for new videos without modifying archives or downloading.",
-        ),
-    },
-    render_template_as_native_obj=True,
-    tags=["media", "youtube", "yt-dlp"],
+    log_prints=True,
 )
-def sync_youtube_playlists_dag():
-    @task
-    def check_playlists(
-        playlists: dict[str, str],
-        dry_run: bool,
-    ) -> list[dict]:
-        return plan_playlist_downloads(
-            playlists=playlists,
-            dry_run=dry_run,
-        )
-
-    @task
-    def download_playlist(plan: dict) -> dict:
-        return download_playlist_videos(plan)
-
-    plans = check_playlists(
-        "{{ params.playlists }}",
-        "{{ params.dry_run }}",
+def sync_youtube_playlists(
+    playlists: dict[str, str] | None = None,
+    dry_run: bool = False,
+) -> list[dict]:
+    resolved_playlists = (
+        dict(YOUTUBE_PLAYLIST_MAPPINGS) if playlists is None else playlists
     )
-    download_playlist.expand(plan=plans)
+    plans = check_playlists(resolved_playlists, dry_run)
+    if not plans:
+        return []
+    return download_playlist.map(plans).result()
 
 
-sync_youtube_playlists_dag()
+if __name__ == "__main__":
+    sync_youtube_playlists()
