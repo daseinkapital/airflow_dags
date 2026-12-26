@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -296,6 +298,20 @@ def plan_playlist_downloads(
     return plans
 
 
+def _unique_destination_path(output_dir: Path, filename: str) -> Path:
+    candidate = output_dir / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    counter = 2
+    while True:
+        numbered = output_dir / f"{stem} ({counter}){suffix}"
+        if not numbered.exists():
+            return numbered
+        counter += 1
+
+
 def download_playlist_videos(
     plan: dict[str, Any],
     *,
@@ -319,49 +335,69 @@ def download_playlist_videos(
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path.parent.mkdir(parents=True, exist_ok=True)
 
-    command = [
-        ytdlp_bin,
-        "--download-archive",
-        str(archive_path),
-        "-f",
-        YOUTUBE_DEFAULT_FORMAT,
-        "--merge-output-format",
-        "mp4",
-        "--no-playlist",
-        "--no-overwrites",
-        "-o",
-        str(output_dir / YOUTUBE_OUTPUT_TEMPLATE),
-        "--",
-        *[video["url"] for video in new_videos],
-    ]
     print(f"[{name}] Downloading {len(new_videos)} new video(s) to {output_dir}")
-    try:
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-    except FileNotFoundError as exc:
-        raise FileNotFoundError(
-            f"yt-dlp executable not found: {ytdlp_bin}"
-        ) from exc
+    downloaded_ids: list[str] = []
+    for video in new_videos:
+        video_url = validate_youtube_url(video["url"])
+        with tempfile.TemporaryDirectory(
+            prefix=".ytdlp-",
+            dir=output_dir,
+        ) as temp_dir_name:
+            staging_dir = Path(temp_dir_name)
+            command = [
+                ytdlp_bin,
+                "--download-archive",
+                str(archive_path),
+                "-f",
+                YOUTUBE_DEFAULT_FORMAT,
+                "--merge-output-format",
+                "mp4",
+                "--remux-video",
+                "mp4",
+                "--no-playlist",
+                "-o",
+                str(staging_dir / YOUTUBE_OUTPUT_TEMPLATE),
+                "--",
+                video_url,
+            ]
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(
+                    f"yt-dlp executable not found: {ytdlp_bin}"
+                ) from exc
 
-    if process.stdout is not None:
-        for line in process.stdout:
-            print(line, end="")
-        process.stdout.close()
+            if process.stdout is not None:
+                for line in process.stdout:
+                    print(line, end="")
+                process.stdout.close()
 
-    return_code = process.wait()
-    if return_code != 0:
-        raise RuntimeError(
-            f"yt-dlp download failed for {name} with exit code {return_code}"
-        )
+            return_code = process.wait()
+            if return_code != 0:
+                raise RuntimeError(
+                    f"yt-dlp download failed for {name} with exit code {return_code}"
+                )
+
+            for downloaded_file in sorted(staging_dir.iterdir()):
+                if not downloaded_file.is_file():
+                    continue
+                destination = _unique_destination_path(
+                    output_dir,
+                    downloaded_file.name,
+                )
+                shutil.move(str(downloaded_file), str(destination))
+
+        downloaded_ids.append(video["id"])
 
     return {
         "name": name,
         "output_dir": str(output_dir),
-        "downloaded_count": len(new_videos),
-        "video_ids": [video["id"] for video in new_videos],
+        "downloaded_count": len(downloaded_ids),
+        "video_ids": downloaded_ids,
     }

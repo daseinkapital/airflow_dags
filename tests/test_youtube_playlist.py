@@ -266,11 +266,17 @@ class YoutubePlaylistTests(TestCase):
         self,
         popen,
     ):
-        process = MagicMock()
-        process.stdout = MagicMock()
-        process.stdout.__iter__.return_value = iter(["[download] 100%\n"])
-        process.wait.return_value = 0
-        popen.return_value = process
+        def fake_popen(command, **_kwargs):
+            output_arg = command[command.index("-o") + 1]
+            staging_dir = Path(output_arg).parent
+            (staging_dir / "New Video.mp4").write_bytes(b"video-data")
+            process = MagicMock()
+            process.stdout = MagicMock()
+            process.stdout.__iter__.return_value = iter(["[download] 100%\n"])
+            process.wait.return_value = 0
+            return process
+
+        popen.side_effect = fake_popen
 
         plan = {
             "name": "music_videos",
@@ -290,19 +296,76 @@ class YoutubePlaylistTests(TestCase):
 
         self.assertEqual(result["downloaded_count"], 1)
         self.assertEqual(result["video_ids"], ["new00000001"])
+        self.assertEqual(
+            (self.output_dir / "New Video.mp4").read_bytes(),
+            b"video-data",
+        )
         command = popen.call_args.args[0]
         self.assertEqual(command[0], "yt-dlp")
         self.assertIn("--download-archive", command)
         self.assertIn(str(self.archive_path), command)
         self.assertIn(YOUTUBE_DEFAULT_FORMAT, command)
         self.assertIn("--merge-output-format", command)
+        self.assertIn("--remux-video", command)
         self.assertIn("mp4", command)
         self.assertIn("--no-playlist", command)
-        self.assertIn("--no-overwrites", command)
         output_arg = command[command.index("-o") + 1]
-        self.assertEqual(output_arg, str(self.output_dir / "%(title)s.%(ext)s"))
+        self.assertTrue(output_arg.endswith("/%(title)s.%(ext)s"))
         self.assertNotIn("%(id)s", output_arg)
         self.assertEqual(command[-1], "https://www.youtube.com/watch?v=new00000001")
+
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_download_playlist_videos_disambiguates_same_title_collisions(
+        self,
+        popen,
+    ):
+        (self.output_dir / "Duplicate Title.mp4").write_bytes(b"existing")
+        payloads = iter([b"second", b"third"])
+
+        def fake_popen(command, **_kwargs):
+            output_arg = command[command.index("-o") + 1]
+            staging_dir = Path(output_arg).parent
+            (staging_dir / "Duplicate Title.mp4").write_bytes(next(payloads))
+            process = MagicMock()
+            process.stdout = MagicMock()
+            process.stdout.__iter__.return_value = iter([])
+            process.wait.return_value = 0
+            return process
+
+        popen.side_effect = fake_popen
+
+        plan = {
+            "name": "music_videos",
+            "output_dir": str(self.output_dir),
+            "new_videos": [
+                {
+                    "id": "dup00000001",
+                    "title": "Duplicate Title",
+                    "url": "https://www.youtube.com/watch?v=dup00000001",
+                },
+                {
+                    "id": "dup00000002",
+                    "title": "Duplicate Title",
+                    "url": "https://www.youtube.com/watch?v=dup00000002",
+                },
+            ],
+        }
+
+        result = download_playlist_videos(plan, storage_root=self.root)
+
+        self.assertEqual(result["downloaded_count"], 2)
+        self.assertEqual(
+            (self.output_dir / "Duplicate Title.mp4").read_bytes(),
+            b"existing",
+        )
+        self.assertEqual(
+            (self.output_dir / "Duplicate Title (2).mp4").read_bytes(),
+            b"second",
+        )
+        self.assertEqual(
+            (self.output_dir / "Duplicate Title (3).mp4").read_bytes(),
+            b"third",
+        )
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
     def test_download_playlist_videos_raises_on_failure(self, popen):
