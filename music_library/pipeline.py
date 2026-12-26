@@ -84,13 +84,19 @@ def process_album(album_dir: Path, apply: bool) -> AlbumResult | None:
                 info, resolved = found, True
 
         if resolved:
-            dest = album_dir.parent / safe_dirname(info.album)
-            if dest != album_dir:
-                messages.append(f'{"moved" if apply else "would move"} folder to "{dest.name}"')
-                if apply:
-                    album_dir, move_errors = move_album(album_dir, dest)
-                    errors += move_errors
-                    files = list_audio_files(album_dir)
+            dirname = safe_dirname(info.album)
+            if not dirname or dirname in {'.', '..'}:
+                errors.append('resolved album name is not a valid directory name; album tag left alone')
+                info = AlbumInfo(artist, folder)
+                resolved = False
+            else:
+                dest = album_dir.parent / dirname
+                if dest != album_dir:
+                    messages.append(f'{"moved" if apply else "would move"} folder to "{dest.name}"')
+                    if apply:
+                        album_dir, move_errors = move_album(album_dir, dest)
+                        errors += move_errors
+                        files = list_audio_files(album_dir)
 
     for path in files:
         try:

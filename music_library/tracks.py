@@ -40,7 +40,7 @@ def album_from_tags(files: list[Path]) -> str | None:
         if audio is None:
             continue
         album = read_tag(audio, 'album')
-        if album and not is_unresolved_album(album):
+        if album and not is_unresolved_album(album) and safe_dirname(album) not in {'', '.', '..'}:
             resolved_tags.append(album)
 
     if not resolved_tags:

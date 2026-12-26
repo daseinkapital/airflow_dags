@@ -416,6 +416,22 @@ class PipelineAndPromotionTests(TestCase):
         self.assertTrue((src / 'b.mp3').is_file())
         self.assertFalse((dest / 'b.mp3').exists())
 
+    @patch('music_library.pipeline.sync_cover', return_value=([], []))
+    @patch('music_library.pipeline.sync_track', return_value=([], []))
+    @patch('music_library.pipeline.resolve_album', return_value=metadata.AlbumInfo('Artist', '...'))
+    def test_dot_only_resolved_album_name_does_not_target_artist_dir(self, _resolve, _sync_track, _sync_cover):
+        album = self.stage / 'Artist' / 'Untitled'
+        album.mkdir(parents=True)
+        create_mp3(album / '01 - Song.mp3', tags={'album': '...', 'title': 'Song', 'tracknumber': '1'})
+
+        result = pipeline.process_album(album, apply=True)
+
+        self.assertIsNotNone(result)
+        self.assertFalse(result.clean)
+        self.assertEqual(result.album_dir, album)
+        self.assertTrue((album / '01 - Song.mp3').is_file())
+        self.assertFalse((self.stage / 'Artist' / '01 - Song.mp3').exists())
+
     @patch('music_library.pipeline.validate_library')
     @patch('music_library.pipeline.musicbrainzngs.set_useragent')
     def test_validate_stage_serializes_only_clean_album_paths(self, set_useragent, validate_library):
