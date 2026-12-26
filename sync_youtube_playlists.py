@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from airflow.sdk import Param, dag, task
 
-from media_helpers.config import YOUTUBE_PLAYLISTS
+from media_helpers.config import YOUTUBE_PLAYLIST_MAPPINGS
 from media_helpers.youtube_playlist import (
     download_playlist_videos,
     plan_playlist_downloads,
@@ -37,11 +37,11 @@ from media_helpers.youtube_playlist import (
     },
     params={
         "playlists": Param(
-            YOUTUBE_PLAYLISTS,
-            type="array",
+            YOUTUBE_PLAYLIST_MAPPINGS,
+            type="object",
             description=(
-                "List of playlist targets ({name, playlist_url, output_dir}). "
-                "Relative output_dir paths are resolved beneath STORAGE_ROOT."
+                "Mapping of YouTube playlist URL -> target folder. "
+                "Relative folders are resolved beneath STORAGE_ROOT."
             ),
         ),
         "dry_run": Param(
@@ -56,7 +56,7 @@ from media_helpers.youtube_playlist import (
 def sync_youtube_playlists_dag():
     @task
     def check_playlists(
-        playlists: list[dict[str, str]],
+        playlists: dict[str, str],
         dry_run: bool,
     ) -> list[dict]:
         return plan_playlist_downloads(

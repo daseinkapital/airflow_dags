@@ -125,10 +125,11 @@ Skips files modified within 60 seconds (write-stability window) and files whose 
 - **Helpers:** `media_helpers/youtube_playlist.py`, `media_helpers/config.py`
 - **Schedule:** Daily (`@daily`)
 - **Tags:** `media`, `youtube`, `yt-dlp`
-- **Default targets:**
-  - `music_videos`: `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `<STORAGE_ROOT>/music_videos`
+- **Default mappings (`YOUTUBE_PLAYLIST_MAPPINGS` in `media_helpers/config.py`):**
+  - `https://www.youtube.com/playlist?list=PLvTeecKVe6Or28HsvzEo2BbJmps0cHYw7` -> `music_videos` (`<STORAGE_ROOT>/music_videos`)
+  - Add more playlists by adding `"playlist_url": "folder"` entries to `YOUTUBE_PLAYLIST_MAPPINGS` or via the `playlists` DAG param.
 - **Parameters:**
-  - `playlists` (`array`): List of `{name, playlist_url, output_dir}` targets. Relative `output_dir` values resolve under `STORAGE_ROOT`.
+  - `playlists` (`object`): Mapping of `playlist_url -> folder`. Relative folder paths resolve under `STORAGE_ROOT`; absolute paths are used as-is.
   - `dry_run` (`boolean`, default `False`): Check playlists for new videos without updating archives or downloading.
 
 #### Task Flow

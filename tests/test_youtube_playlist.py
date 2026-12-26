@@ -198,23 +198,15 @@ class YoutubePlaylistTests(TestCase):
         ]
 
         plans = plan_playlist_downloads(
-            [
-                {
-                    "name": "up_to_date",
-                    "playlist_url": "https://www.youtube.com/playlist?list=PL1",
-                    "output_dir": str(self.output_dir),
-                },
-                {
-                    "name": "has_new",
-                    "playlist_url": "https://www.youtube.com/playlist?list=PL2",
-                    "output_dir": "custom_videos",
-                },
-            ],
+            {
+                "https://www.youtube.com/playlist?list=PL1": str(self.output_dir),
+                "https://www.youtube.com/playlist?list=PL2": "custom_videos",
+            },
             storage_root=self.root,
         )
 
         self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0]["name"], "has_new")
+        self.assertEqual(plans[0]["name"], "custom_videos")
         self.assertEqual(plans[0]["output_dir"], str(self.root / "custom_videos"))
         self.assertEqual(
             plans[0]["archive_path"],
@@ -232,17 +224,17 @@ class YoutubePlaylistTests(TestCase):
         ]
 
         plans = plan_playlist_downloads(
-            [
-                {
-                    "name": "music_videos",
-                    "playlist_url": "https://www.youtube.com/playlist?list=PL1",
-                    "output_dir": str(self.output_dir),
-                }
-            ],
+            {"https://www.youtube.com/playlist?list=PL1": str(self.output_dir)},
             dry_run=True,
         )
 
         self.assertEqual(plans, [])
+
+    def test_plan_playlist_downloads_rejects_empty_url_or_folder(self):
+        with self.assertRaises(ValueError):
+            plan_playlist_downloads({"": "music_videos"})
+        with self.assertRaises(ValueError):
+            plan_playlist_downloads({"https://www.youtube.com/playlist?list=PL1": ""})
 
     @patch("media_helpers.youtube_playlist.subprocess.Popen")
     def test_download_playlist_videos_uses_mp4_archive_and_clean_filename(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -208,7 +209,7 @@ def find_new_playlist_videos(
 
 
 def plan_playlist_downloads(
-    playlists: list[dict[str, str]],
+    playlists: Mapping[str, str],
     *,
     dry_run: bool = False,
     storage_root: Path = STORAGE_ROOT,
@@ -216,16 +217,16 @@ def plan_playlist_downloads(
 ) -> list[dict[str, Any]]:
     plans: list[dict[str, Any]] = []
 
-    for target in playlists:
-        playlist_url = str(target.get("playlist_url") or "").strip()
-        raw_output_dir = str(target.get("output_dir") or "").strip()
-        if not playlist_url or not raw_output_dir:
+    for raw_url, raw_output_dir in playlists.items():
+        playlist_url = str(raw_url or "").strip()
+        output_dir_value = str(raw_output_dir or "").strip()
+        if not playlist_url or not output_dir_value:
             raise ValueError(
-                f"Each playlist target must define 'playlist_url' and 'output_dir': {target}"
+                f"Each playlist mapping must have a non-empty playlist URL and folder: {raw_url!r} -> {raw_output_dir!r}"
             )
 
-        output_dir = resolve_output_dir(raw_output_dir, storage_root=storage_root)
-        name = str(target.get("name") or output_dir.name)
+        output_dir = resolve_output_dir(output_dir_value, storage_root=storage_root)
+        name = output_dir.name
         archive_path = output_dir / YOUTUBE_ARCHIVE_FILENAME
 
         known_ids = sync_archive_from_folder(
