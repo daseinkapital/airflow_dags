@@ -101,6 +101,24 @@ class TvScanTests(TestCase):
         self.assertEqual(mean_db, -18.5)
         cmd = run.call_args[0][0]
         self.assertIn("-xerror", cmd)
+        self.assertIn("-map", cmd)
+        self.assertIn("0:a", cmd)
+
+    @patch("media_helpers.tv_scan.subprocess.run")
+    @patch("media_helpers.tv_scan.shutil.which", return_value="/usr/bin/ffmpeg")
+    def test_detect_audio_volume_uses_peak_across_all_audio_tracks(self, which, run):
+        multi_track_stderr = (
+            "[Parsed_volumedetect_0 @ 0x1] mean_volume: -22.0 dB\n"
+            "[Parsed_volumedetect_0 @ 0x1] max_volume: -6.5 dB\n"
+            "[Parsed_volumedetect_0 @ 0x2] mean_volume: -14.0 dB\n"
+            "[Parsed_volumedetect_0 @ 0x2] max_volume: -0.4 dB\n"
+        )
+        run.return_value = CompletedProcess([], 0, "", multi_track_stderr)
+
+        max_db, mean_db = detect_audio_volume(Path("episode.mkv"))
+
+        self.assertEqual(max_db, -0.4)
+        self.assertEqual(mean_db, -14.0)
 
     @patch("media_helpers.tv_scan.shutil.which", return_value=None)
     def test_detect_audio_volume_raises_when_ffmpeg_missing(self, which):

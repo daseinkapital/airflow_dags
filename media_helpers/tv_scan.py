@@ -191,6 +191,8 @@ def detect_audio_volume(file_path: Path) -> tuple[float | None, float | None]:
             "-dn",
             "-i",
             str(file_path),
+            "-map",
+            "0:a",
             "-af",
             "volumedetect",
             "-f",
@@ -206,10 +208,10 @@ def detect_audio_volume(file_path: Path) -> tuple[float | None, float | None]:
         raise RuntimeError(f"ffmpeg volumedetect failed for {file_path}: {error_text}")
 
     output = result.stderr or ""
-    max_match = MAX_VOLUME_RE.search(output)
-    mean_match = MEAN_VOLUME_RE.search(output)
-    max_volume = float(max_match.group(1)) if max_match else None
-    mean_volume = float(mean_match.group(1)) if mean_match else None
+    max_matches = MAX_VOLUME_RE.findall(output)
+    mean_matches = MEAN_VOLUME_RE.findall(output)
+    max_volume = max((float(v) for v in max_matches), default=None)
+    mean_volume = max((float(v) for v in mean_matches), default=None)
     return max_volume, mean_volume
 
 
