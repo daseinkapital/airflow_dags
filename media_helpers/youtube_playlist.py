@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -8,7 +9,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from media_helpers.config import (
     TV_SCAN_VIDEO_SUFFIXES,
@@ -21,6 +22,7 @@ from shared_utility.config import STORAGE_ROOT
 
 YOUTUBE_VIDEO_SUFFIXES = TV_SCAN_VIDEO_SUFFIXES | frozenset({".flv"})
 YOUTUBE_ID_IN_STEM_RE = re.compile(r"\[([A-Za-z0-9_-]{11})\]\s*$")
+PLAYLIST_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 UNAVAILABLE_TITLES = frozenset({"[Private video]", "[Deleted video]"})
 ALLOWED_YOUTUBE_HOSTS = frozenset(
     {
@@ -142,6 +144,38 @@ def sync_archive_from_folder(
     return archive_ids | disk_ids
 
 
+def _playlist_watermark_path(output_dir: Path, playlist_url: str) -> Path:
+    parsed = urlparse(playlist_url)
+    list_values = parse_qs(parsed.query).get("list") or []
+    candidate_key = list_values[0].strip() if list_values else ""
+    if candidate_key and PLAYLIST_KEY_RE.match(candidate_key):
+        key = candidate_key
+    else:
+        key = hashlib.sha256(playlist_url.encode("utf-8")).hexdigest()[:16]
+    return output_dir / f".yt-dlp-watermark-{key}.txt"
+
+
+def read_playlist_watermark(output_dir: str | Path, playlist_url: str) -> str | None:
+    watermark_path = _playlist_watermark_path(Path(output_dir), playlist_url)
+    if not watermark_path.exists():
+        return None
+    value = watermark_path.read_text(encoding="utf-8").strip()
+    return value or None
+
+
+def write_playlist_watermark(
+    output_dir: str | Path,
+    playlist_url: str,
+    video_id: str,
+) -> None:
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    watermark_path = _playlist_watermark_path(directory, playlist_url)
+    tmp_path = watermark_path.with_suffix(".tmp")
+    tmp_path.write_text(f"{video_id}\n", encoding="utf-8")
+    tmp_path.replace(watermark_path)
+
+
 def _normalize_video_url(entry: dict[str, Any], video_id: str) -> str:
     for key in ("webpage_url", "url"):
         value = entry.get(key)
@@ -153,12 +187,13 @@ def _normalize_video_url(entry: dict[str, Any], video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def find_new_playlist_videos(
+def scan_playlist_updates(
     playlist_url: str,
     known_ids: set[str],
     *,
+    watermark_id: str | None = None,
     ytdlp_bin: str = "yt-dlp",
-) -> list[dict[str, str]]:
+) -> tuple[list[dict[str, str]], str | None]:
     validated_url = validate_youtube_url(playlist_url)
     command = [
         ytdlp_bin,
@@ -184,6 +219,7 @@ def find_new_playlist_videos(
 
     new_videos: list[dict[str, str]] = []
     seen_new_ids: set[str] = set()
+    latest_video_id: str | None = None
     stopped_early = False
 
     if process.stdout is not None:
@@ -204,13 +240,28 @@ def find_new_playlist_videos(
             if not video_id:
                 continue
 
-            if video_id in known_ids:
-                stopped_early = True
-                break
-
             title = str(entry.get("title") or "").strip()
-            if title in UNAVAILABLE_TITLES:
-                continue
+
+            if watermark_id is not None:
+                if video_id == watermark_id:
+                    stopped_early = True
+                    break
+                if title in UNAVAILABLE_TITLES:
+                    continue
+                if latest_video_id is None:
+                    latest_video_id = video_id
+                if video_id in known_ids:
+                    continue
+            else:
+                if video_id in known_ids:
+                    if latest_video_id is None:
+                        latest_video_id = video_id
+                    stopped_early = True
+                    break
+                if title in UNAVAILABLE_TITLES:
+                    continue
+                if latest_video_id is None:
+                    latest_video_id = video_id
 
             if video_id in seen_new_ids:
                 continue
@@ -249,6 +300,22 @@ def find_new_playlist_videos(
             )
 
     new_videos.reverse()
+    return new_videos, latest_video_id
+
+
+def find_new_playlist_videos(
+    playlist_url: str,
+    known_ids: set[str],
+    *,
+    watermark_id: str | None = None,
+    ytdlp_bin: str = "yt-dlp",
+) -> list[dict[str, str]]:
+    new_videos, _ = scan_playlist_updates(
+        playlist_url,
+        known_ids,
+        watermark_id=watermark_id,
+        ytdlp_bin=ytdlp_bin,
+    )
     return new_videos
 
 
@@ -260,6 +327,7 @@ def plan_playlist_downloads(
     ytdlp_bin: str = "yt-dlp",
 ) -> list[dict[str, Any]]:
     plans: list[dict[str, Any]] = []
+    planned_ids_by_dir: dict[Path, set[str]] = {}
 
     for raw_url, raw_output_dir in playlists.items():
         playlist_url = validate_youtube_url(raw_url)
@@ -278,9 +346,12 @@ def plan_playlist_downloads(
             archive_path,
             dry_run=dry_run,
         )
-        new_videos = find_new_playlist_videos(
+        already_planned = planned_ids_by_dir.setdefault(output_dir, set())
+        watermark_id = read_playlist_watermark(output_dir, playlist_url)
+        new_videos, latest_video_id = scan_playlist_updates(
             playlist_url,
-            known_ids,
+            known_ids | already_planned,
+            watermark_id=watermark_id,
             ytdlp_bin=ytdlp_bin,
         )
 
@@ -288,6 +359,13 @@ def plan_playlist_downloads(
             f"[{name}] Known videos: {len(known_ids)}, new videos to download: {len(new_videos)}"
         )
         if not new_videos:
+            if (
+                latest_video_id
+                and latest_video_id != watermark_id
+                and latest_video_id not in already_planned
+                and not dry_run
+            ):
+                write_playlist_watermark(output_dir, playlist_url, latest_video_id)
             continue
 
         if dry_run:
@@ -295,12 +373,14 @@ def plan_playlist_downloads(
                 print(f"[{name}] [dry_run] Would download: {video['title']} ({video['id']})")
             continue
 
+        already_planned.update(video["id"] for video in new_videos)
         plans.append(
             {
                 "name": name,
                 "playlist_url": playlist_url,
                 "output_dir": str(output_dir),
                 "archive_path": str(archive_path),
+                "latest_video_id": latest_video_id,
                 "new_videos": new_videos,
             }
         )
@@ -414,6 +494,11 @@ def download_playlist_videos(
         _append_archive_ids(archive_path, [video_id])
         archived_ids.add(video_id)
         downloaded_ids.append(video_id)
+
+    playlist_url = str(plan.get("playlist_url") or "").strip()
+    latest_video_id = str(plan.get("latest_video_id") or "").strip()
+    if playlist_url and latest_video_id:
+        write_playlist_watermark(output_dir, playlist_url, latest_video_id)
 
     return {
         "name": name,

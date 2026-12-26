@@ -13,7 +13,10 @@ from media_helpers.youtube_playlist import (
     extract_video_id_from_filename,
     find_new_playlist_videos,
     plan_playlist_downloads,
+    read_playlist_watermark,
+    scan_playlist_updates,
     sync_archive_from_folder,
+    write_playlist_watermark,
 )
 
 
@@ -181,20 +184,23 @@ class YoutubePlaylistTests(TestCase):
                 set(),
             )
 
-    @patch("media_helpers.youtube_playlist.find_new_playlist_videos")
+    @patch("media_helpers.youtube_playlist.scan_playlist_updates")
     def test_plan_playlist_downloads_skips_up_to_date_and_resolves_relative_dir(
         self,
-        mock_find,
+        mock_scan,
     ):
-        mock_find.side_effect = [
-            [],
-            [
-                {
-                    "id": "new00000001",
-                    "title": "New Video",
-                    "url": "https://www.youtube.com/watch?v=new00000001",
-                }
-            ],
+        mock_scan.side_effect = [
+            ([], "known000001"),
+            (
+                [
+                    {
+                        "id": "new00000001",
+                        "title": "New Video",
+                        "url": "https://www.youtube.com/watch?v=new00000001",
+                    }
+                ],
+                "new00000001",
+            ),
         ]
 
         plans = plan_playlist_downloads(
@@ -212,16 +218,76 @@ class YoutubePlaylistTests(TestCase):
             plans[0]["archive_path"],
             str(self.root / "custom_videos" / YOUTUBE_ARCHIVE_FILENAME),
         )
+        self.assertEqual(
+            read_playlist_watermark(
+                self.output_dir,
+                "https://www.youtube.com/playlist?list=PL1",
+            ),
+            "known000001",
+        )
 
-    @patch("media_helpers.youtube_playlist.find_new_playlist_videos")
-    def test_plan_playlist_downloads_dry_run_returns_empty_plans(self, mock_find):
-        mock_find.return_value = [
-            {
-                "id": "new00000001",
-                "title": "New Video",
-                "url": "https://www.youtube.com/watch?v=new00000001",
-            }
-        ]
+    @patch("media_helpers.youtube_playlist.subprocess.Popen")
+    def test_shared_folder_playlist_does_not_stop_on_other_playlists_video(
+        self,
+        popen,
+    ):
+        playlist_b = "https://www.youtube.com/playlist?list=PLsharedB"
+        write_playlist_watermark(self.output_dir, playlist_b, "b_old000001")
+        self.archive_path.write_text(
+            "youtube a_vid000001\nyoutube b_old000001\n",
+            encoding="utf-8",
+        )
+
+        consumed = []
+
+        def stream():
+            entries = [
+                {"id": "a_vid000001", "title": "Already From Playlist A"},
+                {"id": "b_new000001", "title": "New Video In Playlist B"},
+                {"id": "b_old000001", "title": "Playlist B Watermark"},
+                {"id": "b_ancient01", "title": "Should Never Be Read"},
+            ]
+            for line in _jsonl_lines(entries):
+                consumed.append(line)
+                yield line
+
+        process = MagicMock()
+        process.stdout = MagicMock()
+        process.stdout.__iter__.side_effect = lambda: stream()
+        process.stderr = MagicMock()
+        process.wait.return_value = -15
+        popen.return_value = process
+
+        plans = plan_playlist_downloads(
+            {playlist_b: str(self.output_dir)},
+            storage_root=self.root,
+        )
+
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(
+            [v["id"] for v in plans[0]["new_videos"]],
+            ["b_new000001"],
+        )
+        self.assertEqual(plans[0]["latest_video_id"], "a_vid000001")
+        self.assertEqual(len(consumed), 3)
+        # Watermark must not advance until download_playlist_videos succeeds.
+        self.assertEqual(
+            read_playlist_watermark(self.output_dir, playlist_b),
+            "b_old000001",
+        )
+
+    @patch("media_helpers.youtube_playlist.scan_playlist_updates")
+    def test_plan_playlist_downloads_dry_run_returns_empty_plans(self, mock_scan):
+        mock_scan.return_value = (
+            [
+                {
+                    "id": "new00000001",
+                    "title": "New Video",
+                    "url": "https://www.youtube.com/watch?v=new00000001",
+                }
+            ],
+            "new00000001",
+        )
 
         plans = plan_playlist_downloads(
             {"https://www.youtube.com/playlist?list=PL1": str(self.output_dir)},
